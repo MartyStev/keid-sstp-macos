@@ -14,5 +14,6 @@ let package = Package(
         .target(name: "SSTPCore"),
         .executableTarget(name: "SSTPClient", dependencies: ["SSTPCore"]),
         .testTarget(name: "SSTPCoreTests", dependencies: ["SSTPCore"]),
+        .testTarget(name: "SSTPClientTests", dependencies: ["SSTPClient", "SSTPCore"]),
     ]
 )

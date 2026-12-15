@@ -12,9 +12,21 @@ public enum ConnectionState: String, Sendable, Equatable {
     case unavailable
 }
 
+/// Independent of PPP readiness. Older helpers do not report firewall health.
+public enum FirewallState: String, Sendable, Equatable {
+    case active, inactive, failed, unknown
+}
+
 /// Parsed output of `sstp-helper status|up|down` — `key=value` lines.
 public struct HelperStatus: Sendable, Equatable {
     public var state: ConnectionState
+    public var firewall: FirewallState
+    public var cleanupPending: Bool
+
+    public var protectionUnverified: Bool {
+        !cleanupPending && (state == .connected || state == .dropped) && firewall != .active
+    }
+
     public var interface: String
     public var address: String
     public var peer: String
@@ -33,6 +45,8 @@ public struct HelperStatus: Sendable, Equatable {
 
     public init(
         state: ConnectionState = .unavailable,
+        firewall: FirewallState = .unknown,
+        cleanupPending: Bool = false,
         interface: String = "",
         address: String = "",
         peer: String = "",
@@ -42,6 +56,8 @@ public struct HelperStatus: Sendable, Equatable {
         errorCode: String = ""
     ) {
         self.state = state
+        self.firewall = firewall
+        self.cleanupPending = cleanupPending
         self.interface = interface
         self.address = address
         self.peer = peer
@@ -64,6 +80,8 @@ public struct HelperStatus: Sendable, Equatable {
         let since = TimeInterval(fields["since"] ?? "").flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
         return HelperStatus(
             state: fields["state"].flatMap(ConnectionState.init(rawValue:)) ?? .unavailable,
+            firewall: fields["firewall"].flatMap(FirewallState.init(rawValue:)) ?? .unknown,
+            cleanupPending: fields["cleanup_pending"] == "1",
             interface: fields["if"] ?? "",
             address: fields["addr"] ?? "",
             peer: fields["peer"] ?? "",

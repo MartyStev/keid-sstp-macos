@@ -47,6 +47,19 @@ struct HelperStatusTests {
         #expect(!HelperStatus.parse("state=disconnected").isAuthenticationFailure)
     }
 
+    @Test("PPP state, firewall health and pending cleanup are independent")
+    func firewall() {
+        let connected = HelperStatus.parse("state=connected\nfirewall=failed\nversion=12")
+        #expect(connected.state == .connected)
+        #expect(connected.firewall == .failed)
+        #expect(connected.protectionUnverified)
+        #expect(HelperStatus.parse("state=dropped\nfirewall=active").firewall == .active)
+        #expect(HelperStatus.parse("state=disconnected\nfirewall=inactive").firewall == .inactive)
+        #expect(HelperStatus.parse("state=connected\nversion=11").firewall == .unknown)
+        #expect(HelperStatus.parse("state=dropped\nfirewall=garbage").protectionUnverified)
+        #expect(HelperStatus.parse("state=dropped\ncleanup_pending=1").cleanupPending)
+    }
+
     @Test("zero or garbage 'since' is no date")
     func since() {
         #expect(HelperStatus.parse("state=connected\nsince=0").connectedSince == nil)
@@ -69,6 +82,8 @@ struct ServerSettingsTests {
     @Test("valid settings have no problems")
     func valid() {
         #expect(settings().problems(hasSavedPassword: false).isEmpty)
+        #expect(settings(host: "vpn-1.example:65535").problems(hasSavedPassword: false).isEmpty)
+        #expect(settings(host: "localhost").problems(hasSavedPassword: false).isEmpty)
         #expect(settings(host: "203.0.113.7:4443").problems(hasSavedPassword: false).isEmpty)
     }
 
@@ -79,6 +94,16 @@ struct ServerSettingsTests {
         ("vpn.example.com;rm", .hostInvalidCharacters),
         ("https://vpn.example.com", .hostInvalidCharacters),
         ("vpn.example.com:0", .portInvalid),
+        ("vpn.example.com:443:8443", .hostInvalidCharacters),
+        ("vpn..example", .hostInvalidCharacters),
+        ("vpn.", .hostInvalidCharacters),
+        ("vpn.-bad", .hostInvalidCharacters),
+        ("vpn-.example", .hostInvalidCharacters),
+        ("192.168.1.999", .hostInvalidCharacters),
+        ("012.1.1.1", .hostInvalidCharacters),
+        ("127.1", .hostInvalidCharacters),
+        (String(repeating: "a", count: 64) + ".example", .hostInvalidCharacters),
+        (String(repeating: "abc.", count: 63) + "ab", .hostInvalidCharacters),
         ("vpn.example.com:70000", .portInvalid),
         ("vpn.example.com:", .portInvalid),
         // sstpc would read these as command line options
@@ -261,6 +286,7 @@ struct AppLanguageTests {
 struct ConnectionNoticeTests {
     @Test("a tunnel lost while wanted is announced, a disconnect is not")
     func lost() {
+        #expect(NoticePolicy.notice(previous: .connected, next: .dropped, wantsConnection: true, recovering: false, willRetry: true) == .lostRetrying)
         #expect(NoticePolicy.notice(previous: .connected, next: .dropped, wantsConnection: true, recovering: false) == .lost)
         #expect(NoticePolicy.notice(previous: .connected, next: .disconnected, wantsConnection: true, recovering: false) == .lost)
         #expect(NoticePolicy.notice(previous: .connected, next: .disconnected, wantsConnection: false, recovering: false) == nil)

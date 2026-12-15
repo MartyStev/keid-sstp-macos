@@ -15,7 +15,8 @@
 set -eu
 umask 022
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-export PATH
+LC_ALL=C
+export PATH LC_ALL
 
 BASE=/Library/PrivilegedHelperTools/sstp-mac-client
 HELPER=$BASE/sstp-helper
@@ -44,11 +45,20 @@ validate(){
 	case "$HOST" in ''|*[!A-Za-z0-9.:-]*) die "server address may contain only letters, digits, dots, dashes and :port" ;; esac
 	# sstpc would take a host starting with a dash for an option
 	case "$HOST" in [!A-Za-z0-9]*) die "server address must start with a letter or a digit" ;; esac
-	case "$HOST" in *:*)
+	case "$HOST" in *:*:*) die "invalid server address" ;; *:*)
 		_port=${HOST##*:}
 		case "$_port" in ''|*[!0-9]*) die "port must be a number" ;; esac
 		[ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || die "port must be 1–65535" ;;
 	esac
+	printf '%s\n' "${HOST%:*}" | awk -F '[.]' '
+		length > 253 { exit 1 }
+		/^[0-9.]+$/ {
+			if (NF != 4) exit 1
+			for (i=1;i<=NF;i++) if ($i=="" || $i+0>255 || $i ~ /^0[0-9]/) exit 1
+			next
+		}
+		{ for (i=1;i<=NF;i++) if ($i=="" || length($i)>63 || $i ~ /^-|-$|:/) exit 1 }
+	' || die "invalid server address"
 	[ -n "$LOGIN" ] || die "login is empty"
 	[ -n "$PASS" ] || die "password is empty"
 	# sstpc writes the password into a pppd options file as password "…"
@@ -61,18 +71,6 @@ validate(){
 	case "$BLOCK6" in 0|1) ;; *) die "bad BLOCK_IPV6" ;; esac
 }
 
-install_files(){
-	_res=$1
-	[ -f "$_res/sstp-helper" ] && [ -x "$_res/sstpc" ] || die "app bundle is incomplete: $_res"
-	mkdir -p "$BASE"
-	chown root:wheel "$BASE"; chmod 755 "$BASE"
-	install -o root -g wheel -m 755 "$_res/sstp-helper" "$HELPER"
-	install -o root -g wheel -m 755 "$_res/sstpc" "$BASE/sstpc"
-	# sstpc privilege separation directory (it runs as root otherwise)
-	mkdir -p /var/run/sstpc
-	touch /etc/ppp/options
-}
-
 render_conf(){
 	# printf, not echo: /bin/sh's echo expands backslashes (DOMAIN\alex)
 	printf '%s\n' "# Keid server settings. Change them in the app (Settings)." \
@@ -80,24 +78,59 @@ render_conf(){
 		"VERIFY_CERT=$VERIFY" "BLOCK_IPV6=$BLOCK6"
 }
 
-write_conf(){
-	mkdir -p "$CONFDIR"; chown root:wheel "$CONFDIR"; chmod 700 "$CONFDIR"
-	_tmp=$(mktemp "$CONFDIR/.server.conf.XXXXXX")
-	render_conf > "$_tmp"
-	chown root:wheel "$_tmp"; chmod 600 "$_tmp"
-	mv -f "$_tmp" "$CONF"
-}
-
-write_sudoers(){
-	_user=$1
-	_tmp=$(mktemp /tmp/sstp-mac-client.sudoers.XXXXXX)
-	cat > "$_tmp" <<EOF
+# Stage and validate all four files before disturbing a live tunnel. Each
+# replacement is an atomic rename. Keep the originals until the last succeeds.
+stage_files(){
+	[ -f "$_res/sstp-helper" ] && [ -x "$_res/sstpc" ] || die "app bundle is incomplete"
+	mkdir -p "$BASE" /var/run/sstpc
+	chown root:wheel "$BASE"; chmod 755 "$BASE"
+	touch /etc/ppp/options
+	install -o root -g wheel -m 755 "$_res/sstp-helper" "$_stage/helper"
+	install -o root -g wheel -m 755 "$_res/sstpc" "$_stage/sstpc"
+	sh -n "$_stage/helper"
+	render_conf > "$_stage/config"
+	chmod 600 "$_stage/config"
+	sh -n "$_stage/config"
+	cat > "$_stage/sudoers" <<EOF
 # Keid: these four helper commands only, no other arguments.
 $_user ALL=(root) NOPASSWD: $HELPER up, $HELPER down, $HELPER status, $HELPER log
 EOF
-	visudo -cf "$_tmp" >/dev/null || { rm -f "$_tmp"; die "sudoers rule failed validation"; }
-	install -o root -g wheel -m 440 "$_tmp" "$SUDOERS"
-	rm -f "$_tmp"
+	chmod 440 "$_stage/sudoers"
+	visudo -cf "$_stage/sudoers" >/dev/null || die "sudoers rule failed validation"
+}
+
+backup(){
+	if [ -f "$2" ]; then cp -p "$2" "$_stage/$1.old"; fi
+}
+
+restore(){
+	# A file still in staging has not been replaced.
+	if [ ! -e "$_stage/$1" ]; then
+		if [ -f "$_stage/$1.old" ]; then
+			mv -f "$_stage/$1.old" "$2"
+		else
+			rm -f "$2"
+		fi
+	fi
+}
+
+finish_install(){
+	_failed=0
+	if [ "$_committing" = 1 ]; then
+		restore sudoers "$SUDOERS" || _failed=1
+		restore config "$CONF" || _failed=1
+		restore sstpc "$BASE/sstpc" || _failed=1
+		restore helper "$HELPER" || _failed=1
+	fi
+	rm -f "$RUN/install.lock"
+	[ "$_failed" = 0 ] || die "could not restore all helper files"
+	rm -rf "$_stage"
+}
+
+stop_helper(){
+	if [ -x "$HELPER" ]; then
+		"$HELPER" down >/dev/null || die "disconnect incomplete — retry Disconnect"
+	fi
 }
 
 cmd_install(){
@@ -117,22 +150,41 @@ cmd_install(){
 	VERIFY=$(value VERIFY_CERT "$_settings"); VERIFY=${VERIFY:-1}
 	BLOCK6=$(value BLOCK_IPV6 "$_settings"); BLOCK6=${BLOCK6:-1}
 	rm -f "$_settings"
+	mkdir -p "$CONFDIR" "$RUN"
+	chown root:wheel "$CONFDIR" "$RUN"; chmod 700 "$CONFDIR" "$RUN"
+	shlock -p "$$" -f "$RUN/install.lock" || die "another network operation is in progress"
+	trap 'rm -f "$RUN/install.lock"' EXIT
+	_stage=$(mktemp -d "$CONFDIR/.install.XXXXXX")
+	_committing=0
+	trap finish_install EXIT
+	trap 'exit 1' HUP INT TERM
 	[ -n "$PASS" ] || PASS=$(saved_value SSTP_PASS)
 	validate
-
-	# A running session keeps the old settings; stop it first.
-	[ -x "$HELPER" ] && "$HELPER" down >/dev/null 2>&1 || true
-	install_files "$_res"
-	write_conf
-	write_sudoers "$_user"
+	stage_files
+	backup helper "$HELPER"
+	backup sstpc "$BASE/sstpc"
+	backup config "$CONF"
+	backup sudoers "$SUDOERS"
+	stop_helper
+	_committing=1
+	mv -f "$_stage/helper" "$HELPER"
+	mv -f "$_stage/sstpc" "$BASE/sstpc"
+	mv -f "$_stage/config" "$CONF"
+	mv -f "$_stage/sudoers" "$SUDOERS"
+	_committing=0
 	echo "ok"
 }
 
 cmd_uninstall(){
-	[ -x "$HELPER" ] && "$HELPER" down >/dev/null 2>&1 || true
-	# in case the helper was already gone: no kill-switch may outlive the app
-	pfctl -a com.apple/sstp-mac-client -F rules >/dev/null 2>&1 || true
-	for _tok in $(cat /var/run/sstp-mac-client/pf.token 2>/dev/null); do pfctl -X "$_tok" >/dev/null 2>&1 || true; done
+	mkdir -p "$RUN"; chmod 700 "$RUN"
+	shlock -p "$$" -f "$RUN/install.lock" || die "another network operation is in progress"
+	trap 'rm -f "$RUN/install.lock"' EXIT
+	if [ -x "$HELPER" ]; then
+		stop_helper
+	else
+		# The bundled helper still knows how to retry partial cleanup.
+		"$(dirname "$0")/sstp-helper" down >/dev/null || die "disconnect incomplete — retry Disconnect"
+	fi
 	if grep -q ' # sstp-mac-client$' /etc/hosts 2>/dev/null; then
 		_tmp=$(mktemp /etc/hosts.sstp.XXXXXX)
 		_rc=0; grep -v ' # sstp-mac-client$' /etc/hosts > "$_tmp" || _rc=$?

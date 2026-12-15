@@ -1,10 +1,12 @@
 #!/bin/sh
+# Assertions are evaluated by check(), so single quotes and indirect variable reads are intentional.
+# shellcheck disable=SC2016,SC2034
 # Unprivileged tests for helper/sstp-helper and helper/install-helper.sh.
 # Paths are redirected into a temp dir; nothing touches the system.
 #   sh scripts/test-helpers.sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -21,7 +23,7 @@ printf '#!/bin/sh\nfor a; do printf "[%%s]\\n" "$a"; done\nIFS= read -r p || tru
 helper(){ # helper <extra-case> — a copy of sstp-helper on temp paths
 	sed -e "s#^SSTPC=.*#SSTPC=$T/sstpc#" -e "s#^CONF=.*#CONF=$T/server.conf#" \
 	    -e "s#^RUN=.*#RUN=$T/run#" -e "s#^LOG=.*#LOG=$T/log#" -e "s#^LINKPID=.*#LINKPID=$T/none.pid#" -e "s#^HOSTS=.*#HOSTS=$T/hosts#" \
-	    -e "s#/etc/ppp/options#$T/ppp.options#g" "$ROOT/helper/sstp-helper" |
+	    -e "s#find /private/tmp#find $T#g" -e "s#/etc/ppp/options#$T/ppp.options#g" "$ROOT/helper/sstp-helper" |
 	awk -v extra="$1" '{print} /^case "\$\{1:-\}" in$/{print "\t" extra ";;"}' > "$T/h.sh"
 }
 cat > "$T/server.conf" <<'EOF'
@@ -61,6 +63,20 @@ check '[ "$(sh "$T/h.sh" t)" = refused ]' "no tunnel routes without a pinned ser
 # their arguments. FAIL_ROUTE / FAIL_PF (grep patterns) make matching calls
 # fail. The real tools are never called, except `pfctl -n` (parse only).
 mkdir -p "$T/bin"
+cat > "$T/bin/netstat" <<EOF
+#!/bin/sh
+echo 'Destination Gateway Flags Netif Expire'
+if [ -f "$T/table" ]; then cat "$T/table"; else
+	awk '
+		\$2 == "add" && \$NF=="-proto2" {
+			if (\$3 == "-inet6") t[\$5]=\$5 " ::1 UGRS12 lo0"
+			else if (\$5 == "-interface") t[\$4]=\$4 " ppp9 US12 " \$6
+			else t[\$4]=\$4 " " \$5 " UGHS12 en0"
+		}
+		END {for (i in t) print t[i]}
+	' "$T/route.log"
+fi
+EOF
 cat > "$T/bin/route" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/route.log"
@@ -74,10 +90,12 @@ echo "\$*" >> "$T/pf.log"
 [ -n "\${FAIL_PF:-}" ] && echo "\$*" | grep -q -- "\$FAIL_PF" && exit 1
 case "\$*" in
 	-sr) [ -n "\${FAKE_NO_ANCHOR:-}" ] || echo 'anchor "com.apple/*" all' ;;
-	-E) echo 'Token : 42' ;;
+	"-X 99") echo "pf: token invalid" >&2; exit 1 ;;
+	-E) echo 'Token : 42'; echo enabled >> "$T/order" ;;
+	"-a com.apple/sstp-mac-client -f "*) rm -f "$T/flushed" ;;
 	"-s info") [ -n "\${FAKE_PF_DISABLED:-}" ] && echo 'Status: Disabled' || echo 'Status: Enabled' ;;
-	"-a com.apple/sstp-mac-client -s rules") [ -n "\${FAKE_ANCHOR_EMPTY:-}" ] || echo 'block return out quick all' ;;
-	"-a com.apple/sstp-mac-client -F rules") [ -e "$T/run/pf.token" ] && echo "flushed-with-token" >> "$T/pf.log" ;;
+	"-a com.apple/sstp-mac-client -s rules") [ -n "\${FAKE_ANCHOR_EMPTY:-}" ] || [ -e "$T/flushed" ] || echo 'block return out quick all' ;;
+	"-a com.apple/sstp-mac-client -F rules") touch "$T/flushed" ;;
 esac
 exit 0
 EOF
@@ -105,6 +123,7 @@ EOF
 cat > "$T/bin/dig" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/dig.log"
+echo lookup >> "$T/order"
 [ -n "\${FAKE_DIG:-}" ] && echo "\$FAKE_DIG"
 exit 0
 EOF
@@ -121,8 +140,8 @@ routes_helper(){ # like helper(), with the fake tools first on PATH
 	sed -i '' "s#^PATH=.*#PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin#" "$T/h.sh"
 }
 reset_routes(){
-	rm -rf "$T/run" "$T/route.log" "$T/pf.log" "$T/dig.log"
-	mkdir -p "$T/run"; echo 192.0.2.1 > "$T/run/pinned"
+	rm -rf "${T:?}/run" "$T/route.log" "$T/pf.log" "$T/dig.log" "$T/order" "$T/table" "$T/flushed"
+	mkdir -p "$T/run"; : > "$T/route.log"; echo 192.0.2.1 > "$T/run/pinned"
 	printf '127.0.0.1 localhost\n' > "$T/hosts"
 }
 
@@ -144,11 +163,32 @@ check '[ "$(sh "$T/h.sh" t)" = end ] && grep -q -- "delete -host 192.168.1.2" "$
 rm -f "$T/log"
 routes_helper 't) BLOCK_IPV6=1; apply_routes ppp9 && echo routed || echo refused'
 reset_routes
-check '[ "$(FAIL_ROUTE="add -inet6" sh "$T/h.sh" t)" = routed ]' "an existing IPv6 block route is reused (change)"
+check '[ "$(FAIL_ROUTE="add -inet6" sh "$T/h.sh" t)" = refused ] && ! grep -q change "$T/route.log"' "an existing IPv6 route is left alone"
 reset_routes
 check '[ "$(FAIL_ROUTE="-inet6" sh "$T/h.sh" t)" = refused ]' "IPv6 block that cannot be set fails closed"
 reset_routes
 check '[ "$(FAIL_ROUTE="-interface" sh "$T/h.sh" t)" = refused ]' "tunnel route that cannot be set fails"
+
+# A conflict must never cause a pre-delete or route change.
+reset_routes
+routes_helper 't) SERVER_NAME=vpn.example.com; pin_server_route'
+check '! FAKE_DIG=203.0.113.1 FAIL_ROUTE="add -host" sh "$T/h.sh" t && ! grep -Eq "delete|change" "$T/route.log"' "a pre-existing host route is left alone"
+reset_routes
+routes_helper 't) BLOCK_IPV6=1; apply_routes ppp9'
+sh "$T/h.sh" t
+cat > "$T/table" <<EOF
+0/2 ppp9 US12 ppp9
+64/2 ppp9 US ppp9
+128.0/2 ppp8 US12 ppp8
+192.0.0/2 ppp9 US12 ppp9
+::/1 ::1 UGRS12 lo0
+8000::/1 ::1 UGRS lo0
+EOF
+check '! FAIL_ROUTE="delete -net 0.0.0.0" sh "$T/h.sh" down >/dev/null && grep -q "^0.0.0.0/2 " "$T/run/routes"' "failed route removal is retained"
+sh "$T/h.sh" down >/dev/null
+check 'grep -q "delete -net 192.0.0.0/2" "$T/route.log" && grep -q "delete -inet6 -net ::/1" "$T/route.log"' "tagged IPv4 and IPv6 routes are removed"
+check '! grep -Eq "delete .* (64[.]|128[.]|8000:)" "$T/route.log"' "replacement routes and changed interfaces are left alone"
+check '[ ! -e "$T/run/routes" ] && [ ! -e "$T/run/disconnecting" ]' "cleanup retry removes pending records"
 
 # Firewall (pf): the kill-switch
 reset_routes
@@ -192,6 +232,29 @@ reset_routes
 routes_helper 't) BLOCK_IPV6=0; firewall_load "" >/dev/null; cat "$RUN/pf.rules"'
 check 'sh "$T/h.sh" t | grep -qx "pass out quick inet6 all"' "IPv6 is allowed when the user turned its block off"
 
+# PF failures are reported independently of PPP and cleanup is retryable.
+reset_routes
+routes_helper 't) BLOCK_IPV6=1; firewall_load ""'
+sh "$T/h.sh" t
+echo 123 > "$T/run/since"
+routes_helper 't) pppd_alive(){ return 0; }; ppp_if(){ echo ppp9; }; cmd_status'
+out=$(FAKE_NO_ANCHOR=1 sh "$T/h.sh" t)
+check 'echo "$out" | grep -qx state=connected && echo "$out" | grep -qx firewall=failed' "PPP up does not hide a missing pf anchor"
+out=$(FAKE_PF_DISABLED=1 FAIL_PF="-E" sh "$T/h.sh" status)
+check 'echo "$out" | grep -qx state=dropped && echo "$out" | grep -qx firewall=failed' "failed pf recovery is not reported as blocked"
+check 'sh "$T/h.sh" status | grep -qx firewall=active' "pf health recovers"
+check 'FAKE_ANCHOR_EMPTY=1 sh "$T/h.sh" status | grep -qx firewall=failed' "a repair without a verified final rule does not certify protection"
+check '! FAIL_PF="-F rules" sh "$T/h.sh" down > "$T/out" && grep -qx error_code=cleanup "$T/out" && [ -s "$T/run/pf.token" ] && [ -s "$T/run/pf.rules" ]' "failed flush retains the cleanup state"
+: > "$T/pf.log"
+check 'sh "$T/h.sh" status | grep -qx cleanup_pending=1 && [ ! -s "$T/pf.log" ]' "status never rearms pf during cleanup"
+check '! sh "$T/h.sh" up >/dev/null' "unfinished cleanup prevents a new connection"
+echo 99 >> "$T/run/pf.token"
+echo 43 >> "$T/run/pf.token"
+check '! FAIL_PF="-X 43" sh "$T/h.sh" down >/dev/null && [ "$(cat "$T/run/pf.token")" = 43 ]' "expired pf references are skipped and failed ones are retained"
+check 'sh "$T/h.sh" down | grep -qx state=disconnected && [ ! -e "$T/run/pf.token" ] && [ "$(grep -cx -- "-X 42" "$T/pf.log")" = 1 ]' "retry finishes without releasing a reference twice"
+reset_routes
+check '! FAKE_NO_ANCHOR=1 sh "$T/h.sh" up >/dev/null && [ ! -s "$T/dig.log" ] && [ ! -s "$T/route.log" ]' "pf failure prevents both DNS and route operations"
+
 # Strict: any failure keeps traffic blocked; only `down` unblocks
 reset_routes
 routes_helper 't) BLOCK_IPV6=1; SERVER_NAME=vpn.example.com; firewall_load "" >/dev/null; set_hosts 192.0.2.1; echo 0.0.0.0/2 > "$RUN/routes"; fail_up "authentication failed"'
@@ -202,7 +265,7 @@ check '[ "$(sh "$T/h.sh" status | head -1)" = state=dropped ]' "an active firewa
 sh "$T/h.sh" down >/dev/null
 check 'grep -qx -- "-a com.apple/sstp-mac-client -F rules" "$T/pf.log" && grep -qx -- "-X 42" "$T/pf.log"' "down flushes only its rules and releases pf"
 check '[ ! -e "$T/run/pf.token" ]' "down forgets the firewall"
-check '! grep -q flushed-with-token "$T/pf.log"' "down forgets the firewall before flushing it (a status meanwhile cannot re-arm it)"
+check '[ ! -e "$T/run/disconnecting" ]' "down leaves no pending cleanup"
 check '! grep -q sstp-mac-client "$T/hosts" && grep -qx "127.0.0.1 localhost" "$T/hosts"' "down removes only its own hosts entry"
 
 # /etc/hosts: sstpc finds the server without DNS (pf blocks mDNSResponder)
@@ -230,19 +293,19 @@ reset_routes; rm -f "$T/run/pinned"
 printf '127.0.0.1 localhost\n203.0.113.2 vpn.example.com # sstp-mac-client\n' > "$T/hosts"
 printf '%s\n' "SSTP_HOST='vpn.example.com'" "SSTP_USER='alex'" "SSTP_PASS='pw'" > "$T/server.conf"
 routes_helper 't) true'
-out=$(FAKE_DNS=203.0.113.4 sh "$T/h.sh" up || true)
+out=$(FAKE_DIG=203.0.113.4 sh "$T/h.sh" up || true)
 check 'printf "%s\n" "$out" | grep -q "^error=could not connect"' "a failed connect reports its error"
 check '[ -s "$T/run/pf.token" ]' "a failed first connect leaves the kill-switch on"
 check 'grep -qx "203.0.113.4 vpn.example.com # sstp-mac-client" "$T/hosts" && ! grep -q 203.0.113.2 "$T/hosts"' "up resolves without the stale hosts entry"
-check '[ "$(sed -n 1p "$T/pf.log")" != "-E" ] && grep -n -- "-E" "$T/pf.log" | head -1 | grep -q .' "pf is enabled during up"
+check '[ "$(head -1 "$T/order")" = enabled ] && grep -qx lookup "$T/order"' "pf is enabled before the first DNS lookup"
 sh "$T/h.sh" down >/dev/null
 
 # Resolving the server
 reset_routes; rm -f "$T/run/pinned"
-routes_helper 't) SERVER_NAME=vpn.example.com; pin_server_route; cat "$RUN/pinned"'
-check '[ "$(FAKE_DNS=203.0.113.8 sh "$T/h.sh" t | tail -1)" = 203.0.113.8 ]' "before the firewall the system resolver is used"
+routes_helper 't) SERVER_NAME=vpn.example.com; pin_server_route || echo "pin failed"; cat "$RUN/pinned"'
+check '[ "$(FAKE_DIG=203.0.113.8 sh "$T/h.sh" t | tail -1)" = 203.0.113.8 ]' "initial lookup uses dig"
 reset_routes; rm -f "$T/run/pinned"; echo 42 > "$T/run/pf.token"
-check '[ "$(FAKE_DIG=203.0.113.9 FAKE_DNS=203.0.113.8 sh "$T/h.sh" t | tail -1)" = 203.0.113.9 ]' "behind the firewall the server is resolved directly, as root"
+check '[ "$(FAKE_DIG=203.0.113.9 FAKE_DNS=203.0.113.8 sh "$T/h.sh" t | tail -1)" = 203.0.113.9 ]' "behind the firewall the server is resolved directly, as nobody"
 check 'grep -q "@192.168.1.1" "$T/dig.log" && grep -q "^-n -u nobody dig" "$T/sudo.log"' "the system DNS servers are asked, as nobody"
 reset_routes; echo 198.51.100.7 > "$T/run/pinned"
 check '[ "$(sh "$T/h.sh" t | tail -1)" = 198.51.100.7 ]' "server pin falls back to the last address when nothing resolves"
@@ -250,7 +313,7 @@ reset_routes; echo 198.51.100.7 > "$T/run/pinned"; echo 42 > "$T/run/pf.token"
 check '[ "$(sh "$T/h.sh" t | tail -1)" = 198.51.100.7 ]' "behind the firewall an unanswered lookup falls back to the last address"
 reset_routes; echo 198.51.100.7 > "$T/run/pinned"
 check '[ "$(FAKE_DEFIF=ppp0 sh "$T/h.sh" t | tail -1)" = 198.51.100.7 ]' "the last server pin survives a retry without a gateway"
-rm -rf "$T/run" "$T/route.log" "$T/pf.log" "$T/dig.log"
+rm -rf "${T:?}/run" "$T/route.log" "$T/pf.log" "$T/dig.log"
 
 # Cancel: `down` during an `up` stops that `up` first (it would otherwise
 # carry on and turn the firewall back on); anything else holding the lock
@@ -268,7 +331,7 @@ sh "$T/h.sh" down >/dev/null
 check 'kill -0 "$not_up" 2>/dev/null' "down does not kill another process holding a stale lock PID"
 check '[ ! -L "$T/run/up.lock" ]' "down removes a lock that no up holds"
 kill "$not_up" 2>/dev/null || true; wait 2>/dev/null || true
-rm -rf "$T/run"
+rm -rf "${T:?}/run"
 
 # A rejected password: a stable code for the app, whatever pppd's wording
 reset_routes; rm -f "$T/run/pinned"; printf '127.0.0.1 localhost\n' > "$T/hosts"
@@ -276,11 +339,11 @@ printf '%s\n' "SSTP_HOST='vpn.example.com'" "SSTP_USER='alex'" "SSTP_PASS='pw'" 
 cp "$T/sstpc" "$T/sstpc.args"
 printf '#!/bin/sh\necho "MS-CHAP authentication failed: E=691"\nexec sleep 5\n' > "$T/sstpc"
 routes_helper 't) true'
-out=$(FAKE_DNS=203.0.113.4 sh "$T/h.sh" up || true)
+out=$(FAKE_DIG=203.0.113.4 sh "$T/h.sh" up || true)
 check 'printf "%s\n" "$out" | grep -qx "error_code=auth"' "a rejected password is reported with error_code=auth"
 check 'printf "%s\n" "$out" | grep -qx "error=authentication failed"' "and with the old message for older apps"
 sh "$T/h.sh" down >/dev/null; pkill -f "$T/run/ppp.options" 2>/dev/null || true
-mv -f "$T/sstpc.args" "$T/sstpc"; rm -rf "$T/run" "$T/route.log" "$T/pf.log"
+mv -f "$T/sstpc.args" "$T/sstpc"; rm -rf "${T:?}/run" "$T/route.log" "$T/pf.log"
 
 # The helper must not publish connected if PPP drops while routes are configured.
 helper 't) cmd_up'
@@ -297,7 +360,8 @@ pppd_alive(){ [ "${phase:-}:$PPP_TEST_MODE" != routes:exit ]; }
 if_ipv4(){ [ "${phase:-}:$PPP_TEST_MODE" = routes:no-ip ] || echo "172.16.3.33 192.168.1.1"; }
 apply_routes(){ cmd_status; phase=routes; }
 firewall_load(){ :; }
-firewall_active(){ return 0; }
+firewall_requested(){ return 0; }
+firewall_verified(){ return 0; }
 firewall_ensure(){ :; }
 stop_tunnel(){ :; }
 log_diag(){ :; }
@@ -314,10 +378,10 @@ for mode in ready exit no-ip; do
         check '[ "$rc" -eq 0 ] && printf "%s\n" "$out" | grep -qx state=connected && grep -q "connected: ppp9 172.16.3.33" "$T/log"' "verified PPP is reported as connected"
     else
         check '[ "$rc" -ne 0 ] && ! printf "%s\n" "$out" | grep -qx state=connected && ! grep -q "connected: ppp9" "$T/log" && [ ! -e "$T/run/since" ]' "lost PPP is not reported as connected ($mode)"
-        check 'grep -q "traffic outside the tunnel stays blocked" "$T/log"' "failed verification keeps the kill-switch ($mode)"
+        check 'grep -q "firewall rules verified after connection failure" "$T/log"' "failed verification keeps the kill-switch ($mode)"
     fi
 done
-rm -rf "$T/run"
+rm -rf "${T:?}/run"
 
 # PIDs from pid files may have been reused by another process by now: only
 # our sstpc and pppd are killed, and only they count as a running session.
@@ -345,13 +409,13 @@ check '! kill -0 "$fake_pppd" 2>/dev/null && ! kill -0 "$fake_sstpc" 2>/dev/null
 check 'grep -Fq "stopping tunnel (pppd PID $fake_pppd, sstpc PID $fake_sstpc)" "$T/log" && grep -Fq "tunnel cleanup finished" "$T/log"' "down records the start and completion of tunnel cleanup"
 kill "$other" "$fake_pppd" "$fake_sstpc" 2>/dev/null || true
 wait 2>/dev/null || true
-rm -rf "$T/run" "$T/none.pid"
+rm -rf "${T:?}/run" "$T/none.pid"
 
 helper 't) true'
 check '[ "$(sh "$T/h.sh" status | head -1)" = state=disconnected ]' "status when idle"
 check 'sh "$T/h.sh" status | grep -qx "version=[0-9]*"' "status reports the helper version"
 check 'sh "$T/h.sh" down | grep -qx state=disconnected' "down when idle"
-mkdir -p "$T/run"; echo 192.0.2.1 > "$T/run/pinned"
+mkdir -p "$T/run"; : > "$T/route.log"; echo 192.0.2.1 > "$T/run/pinned"
 check '[ "$(sh "$T/h.sh" status | head -1)" = state=dropped ]' "leftover routes report a dropped session"
 rm -f "$T/run/pinned"
 check '! sh "$T/h.sh" bogus 2>/dev/null' "unknown command is rejected"
@@ -368,15 +432,15 @@ check 'sh "$T/h.sh" t | grep -q "^error=the password is too long"' "a password t
 
 # One `up` at a time
 printf '%s\n' "SSTP_HOST='vpn.example.com'" "SSTP_USER='alex'" "SSTP_PASS='pw'" > "$T/server.conf"
-rm -rf "$T/run" "$T/log"; mkdir -p "$T/run"
-helper 't) true'
+rm -rf "${T:?}/run" "$T/log"; mkdir -p "$T/run"
+routes_helper 't) true'
 perl -e '$0 = shift; sleep 30' "/bin/sh $T/h.sh up" & other_up=$!
 sleep 0.3; ln -s "$other_up" "$T/run/up.lock"
 check 'sh "$T/h.sh" up | grep -qx state=disconnected' "second up reports status while another up runs"
 check '[ ! -s "$T/log" ]' "second up does not start another sstpc"
 kill "$other_up" 2>/dev/null || true; wait "$other_up" 2>/dev/null || true
 rm -f "$T/run/up.lock"; ln -s 999999 "$T/run/up.lock"
-helper 't) take_up_lock && echo got'
+helper 't) take_control_lock; take_up_lock && echo got'
 check '[ "$(sh "$T/h.sh" t)" = got ]' "stale up lock of a dead helper is taken over"
 check '[ ! -L "$T/run/up.lock" ]' "up lock is released on exit"
 rm -f "$T/run/up.lock"; mkdir -p "$T/run/up.lock"; echo 999999 > "$T/run/up.lock/pid"
@@ -417,6 +481,10 @@ validate(){ # validate HOST USER PASS -> prints error or "valid"
 }
 check '[ "$(validate vpn.example.com alex pw)" = valid ]' "installer accepts valid settings"
 check '[ "$(validate vpn.example.com:443 alex pw)" = valid ]' "installer accepts host:port"
+for invalid in vpn..example vpn:443:8443 192.168.1.999 012.1.1.1 127.1 vpn.-bad vpn-.example vpn. "$(printf '%064d' 0).example"; do
+	check 'validate "$invalid" alex pw | grep -q error=' "installer rejects invalid address $invalid"
+done
+check '[ "$(validate 192.0.2.1:65535 alex pw)" = valid ]' "installer accepts IPv4 with a port"
 check 'validate "vpn example.com" alex pw | grep -q error=' "installer rejects spaces in host"
 check 'validate vpn.example.com:99999 alex pw | grep -q error=' "installer rejects bad port"
 check 'validate vpn.example.com alex "a\"b" | grep -q error=' "installer rejects double quote in password"
@@ -445,11 +513,74 @@ check '[ "$(sh -c ". \"$T/rendered.conf\"; printf %s \"\$SSTP_USER\"")" = "DOMAI
 check '[ "$(sh -c ". \"$T/rendered.conf\"; printf %s \"\$SSTP_PASS\"")" = "p'"'"'a\\ss&\$x ;|" ]' "rendered password survives special characters"
 check 'grep -qx BLOCK_IPV6=0 "$T/rendered.conf"' "rendered options"
 
+# Exercise the whole installer with private paths and real file renames.
+# The test user owns the staged files. No system sudoers or helper is read.
+I="$T/install"
+mkdir -p "$I/app" "$I/bin" "$I/base" "$I/conf"
+sed -e 's/^\[ "$(id -u)" = 0 \] || die "must run as root"$/:/' \
+    -e "s#^PATH=.*#PATH=$I/bin:/usr/bin:/bin:/usr/sbin:/sbin#" \
+    -e "s#^BASE=.*#BASE=$I/base#" -e "s#^CONFDIR=.*#CONFDIR=$I/conf#" \
+    -e "s#^SUDOERS=.*#SUDOERS=$I/rule#" -e "s#^LOG=.*#LOG=$I/log#" \
+    -e "s#^RUN=.*#RUN=$I/run#" -e "s#/etc/ppp/options#$I/options#g" \
+    -e "s#/var/run/sstpc#$I/runtime#g" -e "s#/etc/hosts#$I/hosts#g" \
+    -e 's/install -o root -g wheel/install/g' "$ROOT/helper/install-helper.sh" > "$I/installer"
+printf '#!/bin/sh\nexit 0\n' > "$I/bin/chown"
+printf '#!/bin/sh\nexit ${FAIL_CHECK:-0}\n' > "$I/bin/visudo"
+cat > "$I/bin/mv" <<'EOF'
+#!/bin/sh
+if [ -n "${FAIL_FILE:-}" ] && [ "${2##*/}" = "$FAIL_FILE" ]; then exit 1; fi
+exec /bin/mv "$@"
+EOF
+printf '#!/bin/sh\necho "$1" >> "%s/stopped"\nexit ${FAIL_STOP:-0}\n' "$I" > "$I/base/sstp-helper"
+printf '#!/bin/sh\n# new helper\nexit 0\n' > "$I/app/sstp-helper"
+echo 'new binary' > "$I/app/sstpc"
+chmod +x "$I/bin/"* "$I/app/sstpc" "$I/base/sstp-helper"
+cp "$I/base/sstp-helper" "$I/previous"
+echo 'old binary' > "$I/base/sstpc"
+echo 'old rule' > "$I/rule"
+echo "SSTP_PASS='saved'" > "$I/conf/server.conf"
+run_install(){
+	settings vpn.example.com alex ""
+	sh "$I/installer" install "$I/app" "$T/s" "$(id -un)"
+}
+old_install(){
+	cmp -s "$I/previous" "$I/base/sstp-helper" && grep -qx "old binary" "$I/base/sstpc" &&
+		grep -qx "old rule" "$I/rule" && [ "$(wc -l < "$I/conf/server.conf")" -eq 1 ] &&
+		[ ! -e "$I/run/install.lock" ]
+}
+check '! FAIL_CHECK=1 run_install >/dev/null && [ ! -e "$I/stopped" ] && old_install' "sudoers validation precedes disconnect"
+check '! FAIL_STOP=1 run_install >/dev/null && old_install' "failed disconnect aborts an update"
+check '! FAIL_STOP=1 sh "$I/installer" uninstall >/dev/null && old_install' "failed disconnect aborts uninstall"
+for target in helper sstpc config sudoers; do
+	check '! FAIL_FILE="$target" run_install >/dev/null && old_install' "restores the previous installation after a failed $target rename"
+done
+check 'run_install | grep -qx ok && cmp -s "$I/app/sstp-helper" "$I/base/sstp-helper" && cmp -s "$I/app/sstpc" "$I/base/sstpc"' "installer commits staged files"
+check 'grep -q saved "$I/conf/server.conf" && [ "$(stat -f %Lp "$I/conf/server.conf")" = 600 ] && [ "$(stat -f %Lp "$I/rule")" = 440 ]' "update keeps the password and file permissions"
+check '[ -z "$(find "$I/conf" -name ".install.*")" ]' "no temporary backup remains"
+
+# The build cache is invalidated by changing either the script or a patch.
+C="$T/cache"
+mkdir -p "$C/scripts/patches" "$C/build/sstpc"
+cp "$ROOT/scripts/build-sstpc.sh" "$C/scripts/"
+cp "$ROOT"/scripts/patches/sstpc-*.patch "$C/scripts/patches/"
+cp "$T/sstpc" "$C/build/sstpc/sstpc"
+touch "$C/build/sstpc/LICENSE.OpenSSL"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/lipo"; chmod +x "$T/bin/lipo"
+cache_valid(){ PATH="$T/bin:$PATH" sh "$C/scripts/build-sstpc.sh" --check; }
+check '! cache_valid' "a local binary without a build fingerprint is stale"
+(cd "$C" && shasum -a 256 scripts/build-sstpc.sh scripts/patches/sstpc-*.patch > build/sstpc/inputs.sha256)
+check 'cache_valid' "an unchanged universal build is reused"
+echo test > "$C/scripts/patches/sstpc-test.patch"
+check '! cache_valid' "a new patch invalidates the cached binary"
+rm -f "$C/scripts/patches/sstpc-test.patch"
+echo '# test change' >> "$C/scripts/build-sstpc.sh"
+check '! cache_valid' "a build option change invalidates the cached binary"
+
 # Every fixed helper/installer message has a Russian translation (the app
 # looks them up by their English text)
 for f in "$ROOT/helper/sstp-helper" "$ROOT/helper/install-helper.sh"; do
 	# usage lines are for developers calling the scripts by hand
-	grep -oE 'die "[^"$]+"' "$f" | sed -E 's/^die "(.*)"$/\1/' | grep -v '^usage:' | sort -u |
+	grep -oE '(die|fail_up) "[^"$]+"' "$f" | sed -E 's/^(die|fail_up) "(.*)"$/\2/' | grep -v '^usage:' | sort -u |
 	while IFS= read -r msg; do
 		grep -qF "\"$msg\" = " "$ROOT/Resources/ru.lproj/Localizable.strings" || echo "$msg"
 	done

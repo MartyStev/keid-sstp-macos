@@ -1,22 +1,25 @@
 # Keid — SSTP VPN client for the macOS menu bar.
-#
-# Command Line Tools are enough for everything except `swift test`, which
-# needs Xcode for the Testing framework (see `make test`).
 
-.PHONY: test test-helpers sstpc app dmg icon clean
+.PHONY: test test-swift test-helpers sstpc app dmg icon clean
 
-## Helper script tests (unprivileged) and the Swift tests. The Swift tests
-## need Xcode (the Testing framework): its Developer folder is used when the
-## active one is Command Line Tools; without Xcode they are skipped, loudly.
+# Recent Command Line Tools include Swift Testing but may lack the
+# _Testing_Foundation overlay. These suites use only the base framework.
+CLT_FRAMEWORKS := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
 XCODE_DEV := $(firstword $(wildcard /Applications/Xcode*.app/Contents/Developer))
-test: test-helpers
+test: test-helpers test-swift
+
+test-swift:
 	@if xcrun --find xctest >/dev/null 2>&1; then \
 		swift test; \
 	elif [ -n "$(XCODE_DEV)" ]; then \
 		DEVELOPER_DIR="$(XCODE_DEV)" swift test; \
+	elif [ -d "$(CLT_FRAMEWORKS)/Testing.framework" ]; then \
+		swift test --disable-xctest --enable-swift-testing \
+			-Xswiftc "-F$(CLT_FRAMEWORKS)" -Xlinker -rpath -Xlinker "$(CLT_FRAMEWORKS)" \
+			-Xswiftc -Xfrontend -Xswiftc -disable-cross-import-overlays; \
 	else \
-		echo "SKIPPED: swift test needs Xcode for the Testing framework (only Command Line Tools here)."; \
-		echo "         Install Xcode from the App Store to run SSTPCoreTests."; \
+		echo "Swift Testing is missing. Install Xcode or newer Command Line Tools." >&2; \
+		exit 1; \
 	fi
 
 test-helpers:

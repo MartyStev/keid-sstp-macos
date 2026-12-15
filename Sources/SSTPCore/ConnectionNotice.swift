@@ -1,7 +1,8 @@
 /// What the app tells the user in a notification.
 public enum ConnectionNotice: Sendable, Equatable {
-    /// The tunnel went away while wanted; the firewall blocks traffic.
-    case lost
+    /// Distinguish a manual retry from one the app will perform.
+    case lost, lostRetrying
+    case protectionFailed
     /// The tunnel is back after a drop.
     case restored
     /// The server rejected the login or password; no more retries.
@@ -15,10 +16,11 @@ public enum NoticePolicy {
         previous: ConnectionState,
         next: ConnectionState,
         wantsConnection: Bool,
-        recovering: Bool
+        recovering: Bool,
+        willRetry: Bool = false
     ) -> ConnectionNotice? {
         if previous == .connected, next == .dropped || next == .disconnected, wantsConnection {
-            return .lost
+            return willRetry ? .lostRetrying : .lost
         }
         if next == .connected, previous != .connected, recovering {
             return .restored

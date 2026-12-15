@@ -21,7 +21,7 @@ struct PanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             connectButton
-            if model.isBlocked && !model.isReconnecting { unblockButton }
+            if model.status.state == .dropped && !model.primaryDisconnects { unblockButton }
             logSection
             Divider()
             footer
@@ -33,9 +33,9 @@ struct PanelView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: model.status.state.symbol)
+            Image(systemName: model.statusSymbol)
                 .font(.title2)
-                .foregroundStyle(model.status.state.tint)
+                .foregroundStyle(model.statusTint)
                 .frame(width: 28)
                 .contentTransition(.symbolEffect(.replace))
             VStack(alignment: .leading, spacing: 2) {
@@ -43,16 +43,27 @@ struct PanelView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(model.status.state.title)
+                Text(model.statusTitle)
                     .font(.callout)
-                    .foregroundStyle(model.status.state.tint)
-                if model.isBlocked {
+                    .foregroundStyle(model.statusTint)
+                if model.requiresAttention {
+                    Text(model.status.cleanupPending
+                         ? String(localized: "Network cleanup is incomplete. Retry Disconnect.")
+                         : String(localized: "The firewall could not be verified. Traffic may bypass the VPN."))
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if model.isBlocked {
                     Text(model.isReconnecting
                          ? String(localized: "Reconnecting. Internet traffic is blocked until the tunnel is back.")
                          : String(localized: "Internet traffic is blocked. Connect again, or disconnect to unblock it."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if model.status.state == .dropped && !model.blockIPv6 {
+                    Text("IPv4 is blocked. IPv6 may bypass the VPN.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer()
@@ -63,7 +74,7 @@ struct PanelView: View {
         VStack(alignment: .leading, spacing: 4) {
             StatusRow(label: String(localized: "Address"), value: model.status.address)
             StatusRow(label: String(localized: "Server"), value: model.status.peer)
-            StatusRow(label: String(localized: "Traffic"), value: String(localized: "all through the tunnel"))
+            StatusRow(label: String(localized: "Traffic"), value: model.trafficDescription)
             if let traffic = model.traffic {
                 StatusRow(label: String(localized: "Data"), value: Self.describe(traffic))
             }
@@ -113,8 +124,8 @@ struct PanelView: View {
         }
         .controlSize(.large)
         .buttonStyle(.borderedProminent)
-        .tint(model.status.state == .connected || model.isReconnecting ? .red : .accentColor)
-        .disabled(!model.canConnect && !model.canCancel)
+        .tint(model.primaryDisconnects ? .red : .accentColor)
+        .disabled(!model.canToggle)
         .keyboardShortcut(.defaultAction)
     }
 
@@ -124,7 +135,8 @@ struct PanelView: View {
         Button(role: .destructive) {
             Task { await model.unblock() }
         } label: {
-            Text("Disconnect and unblock internet").frame(maxWidth: .infinity)
+            Text(model.isBlocked ? String(localized: "Disconnect and unblock internet") : String(localized: "Disconnect"))
+                .frame(maxWidth: .infinity)
         }
         .controlSize(.large)
         .disabled(model.isBusy)
@@ -152,13 +164,11 @@ struct PanelView: View {
     }
 
     private var buttonTitle: String {
-        switch model.status.state {
-        case .connected: String(localized: "Disconnect")
-        case .connecting where model.isCancelling: String(localized: "Cancelling…")
-        case .connecting: String(localized: "Cancel")
-        case .dropped where model.isReconnecting: String(localized: "Disconnect")
-        default: String(localized: "Connect")
-        }
+        if model.isCancelling { return String(localized: "Cancelling…") }
+        if model.isDisconnecting { return String(localized: "Disconnecting…") }
+        if model.status.cleanupPending { return String(localized: "Retry Disconnect") }
+        if model.status.state == .connecting { return String(localized: "Cancel") }
+        return model.primaryDisconnects ? String(localized: "Disconnect") : String(localized: "Connect")
     }
 
     private var logSection: some View {
@@ -221,13 +231,33 @@ struct StatusRow: View {
     }
 }
 
+extension ConnectionModel {
+    var requiresAttention: Bool { status.protectionUnverified || status.cleanupPending }
+    var statusSymbol: String { requiresAttention ? "exclamationmark.shield.fill" : status.state.symbol }
+    var statusTint: Color { requiresAttention ? .red : status.state.tint }
+
+    var statusTitle: String {
+        if isDisconnecting { return String(localized: "Disconnecting…") }
+        if status.cleanupPending { return String(localized: "Disconnect incomplete") }
+        if requiresAttention { return String(localized: "VPN protection not verified") }
+        if isBlocked { return String(localized: "Internet blocked") }
+        if isReconnecting { return String(localized: "Reconnecting…") }
+        return status.state.title
+    }
+
+    var trafficDescription: String {
+        if requiresAttention { return String(localized: "Protection not verified") }
+        return blockIPv6 ? String(localized: "all through the tunnel") : String(localized: "IPv4 only. IPv6 may bypass the VPN.")
+    }
+}
+
 extension ConnectionState {
     var title: String {
         switch self {
         case .connected: String(localized: "Connected")
         case .connecting: String(localized: "Connecting…")
         case .disconnected: String(localized: "Disconnected")
-        case .dropped: String(localized: "Internet blocked")
+        case .dropped: String(localized: "VPN interrupted")
         case .unavailable: String(localized: "Not set up")
         }
     }

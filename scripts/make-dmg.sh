@@ -9,7 +9,7 @@
 #   NOTARY_PROFILE=sstp-notary sh scripts/make-dmg.sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 VERSION=$(tr -d ' \n' < VERSION)
 APP="build/Keid.app"

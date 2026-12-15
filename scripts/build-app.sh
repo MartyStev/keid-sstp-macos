@@ -9,7 +9,7 @@
 # notarization, see make-dmg.sh).
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 VERSION=$(tr -d ' \n' < VERSION)
 BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
@@ -18,7 +18,7 @@ IDENTITY=${CODESIGN_IDENTITY:--}
 
 log(){ printf '==> %s\n' "$*"; }
 
-[ -x build/sstpc/sstpc ] && [ -f build/sstpc/LICENSE.OpenSSL ] || sh scripts/build-sstpc.sh
+sh scripts/build-sstpc.sh --check || sh scripts/build-sstpc.sh
 
 log "compiling (arm64, x86_64)"
 for triple in arm64-apple-macosx14.0 x86_64-apple-macosx14.0; do

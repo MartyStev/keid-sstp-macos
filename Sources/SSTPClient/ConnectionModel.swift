@@ -3,6 +3,16 @@ import Observation
 import ServiceManagement
 import SSTPCore
 
+/// Injectable network boundary for deterministic connection and cancellation tests.
+@MainActor
+struct ConnectionServices {
+    var run: (HelperClient.Command) async -> CommandResult = { await HelperClient.run($0) }
+    var status: () async -> HelperStatus? = { await HelperClient.status() }
+    var installed: () -> Bool = { HelperClient.isInstalled }
+    var bundledVersion: Int? = HelperPaths.bundledHelperVersion
+    var notify: (ConnectionNotice) -> Void = { Notifier.post($0) }
+}
+
 /// App state: helper status, connect/disconnect, automatic reconnection and
 /// the settings shown in the Settings window.
 @MainActor
@@ -50,6 +60,7 @@ final class ConnectionModel {
     /// The user asked to be connected; drives automatic reconnection.
     private var wantsConnection = false
     private var reconnectAttempt = 0
+    private var consecutiveFailures = 0
     private var reconnectTask: Task<Void, Never>?
     /// Bumped by every helper command, so a status read before or during a
     /// command (a slow poll) cannot overwrite what the command did.
@@ -62,7 +73,11 @@ final class ConnectionModel {
     private var isNetworkAvailable = true
     private let systemEvents = SystemEvents()
     private let policy = ReconnectPolicy()
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let services: ConnectionServices
+    private let monitoring: Bool
+    private var operation: Task<Void, Never>?
+    private var cancellation: Task<CommandResult, Never>?
 
     private enum Keys {
         static let host = "host", login = "login", verify = "verifyCertificate"
@@ -70,7 +85,10 @@ final class ConnectionModel {
         static let notify = "showNotifications"
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard, services: ConnectionServices = ConnectionServices(), monitoring: Bool = true) {
+        self.defaults = defaults
+        self.services = services
+        self.monitoring = monitoring
         host = defaults.string(forKey: Keys.host) ?? ""
         login = defaults.string(forKey: Keys.login) ?? ""
         verifyCertificate = defaults.object(forKey: Keys.verify) as? Bool ?? true
@@ -78,6 +96,7 @@ final class ConnectionModel {
         autoReconnect = defaults.object(forKey: Keys.reconnect) as? Bool ?? true
         hasSavedServer = defaults.bool(forKey: Keys.saved)
         showNotifications = defaults.object(forKey: Keys.notify) as? Bool ?? true
+        guard monitoring else { return }
         startPolling()
         systemEvents.start(
             onNetworkChange: { [weak self] isAvailable in self?.networkChanged(isAvailable) },
@@ -85,22 +104,32 @@ final class ConnectionModel {
         )
     }
 
-    var canConnect: Bool { setup == .ready && !isBusy }
+    var canConnect: Bool {
+        setup == .ready && !isBusy && !status.cleanupPending &&
+            (status.state == .dropped || status.state == .disconnected)
+    }
+
+    // Always offer down, even when an update or reconfiguration is required.
+    var canDisconnect: Bool {
+        !isBusy && (status.state == .connected || status.state == .connecting || status.state == .dropped)
+    }
+
+    var primaryDisconnects: Bool {
+        status.state == .connected || status.state == .connecting || isReconnecting ||
+            status.cleanupPending || (status.state == .dropped && setup != .ready)
+    }
+
+    var canToggle: Bool { canCancel || (primaryDisconnects ? canDisconnect : canConnect) }
 
     /// The helper command in flight, if any.
     private(set) var runningCommand: HelperClient.Command?
-    private(set) var isCancelling = false
-
-    /// A connect is in progress and can still be stopped.
+    var isCancelling: Bool { cancellation != nil }
     var canCancel: Bool { runningCommand == .up && !isCancelling }
-
-    /// The helper's firewall blocks all traffic outside the tunnel, and no
-    /// tunnel is up (a drop, a failed connect). Only Disconnect unblocks.
-    var isBlocked: Bool { status.state == .dropped }
-
-    /// Blocked, and the app is bringing the tunnel back (only with automatic
-    /// reconnection on; otherwise it waits for Connect or Disconnect).
-    var isReconnecting: Bool { isBlocked && wantsConnection && autoReconnect }
+    var isDisconnecting: Bool { runningCommand == .down || isCancelling }
+    var isBlocked: Bool { status.state == .dropped && status.firewall == .active && blockIPv6 && !status.cleanupPending }
+    var isReconnecting: Bool {
+        status.state == .dropped && wantsConnection && autoReconnect && setup == .ready && !status.cleanupPending
+    }
 
     // MARK: - Status
 
@@ -130,6 +159,7 @@ final class ConnectionModel {
     /// Something changed (the panel opened, the network, a command ended):
     /// poll now and pick the pace again, instead of finishing a long sleep.
     private func pokePolling(pollNow: Bool = true) {
+        guard monitoring else { return }
         pollTask?.cancel()
         startPolling(pollFirst: pollNow)
     }
@@ -148,10 +178,14 @@ final class ConnectionModel {
     private func readStatus() async {
         guard !isBusy else { return }
         let generation = commandGeneration
-        // nil: not readable this time; keep what is known
-        guard let next = await HelperClient.status() else { return }
+        let next = await services.status()
         // a command started while the status was being read: it is stale
         guard !isBusy, generation == commandGeneration else { return }
+        guard let next else {
+            // A timeout cannot certify that the previous pf state is still current.
+            status.firewall = .unknown
+            return
+        }
         apply(next)
         await updateTraffic()
     }
@@ -183,18 +217,25 @@ final class ConnectionModel {
     func reconnectNow() async {
         // after sleep the last status may still say "connected"
         await refresh()
-        guard isNetworkAvailable, !isBusy,
+        // Repeated wake / path events must not bypass the retry delay
+        // after consecutive failures (e.g. a persistent route conflict).
+        guard isNetworkAvailable, canConnect, consecutiveFailures < 2 || reconnectTask == nil,
               StatusPolicy.reconnectsNow(state: status.state, wantsConnection: wantsConnection, autoReconnect: autoReconnect)
         else { return }
         cancelReconnect()
-        reconnectAttempt = 0
         await connect()
     }
 
     private func apply(_ next: HelperStatus) {
+        let previous = status
+        setup = setupForStatus(next)
+        if next.cleanupPending || setup != .ready {
+            cancelReconnect()
+            wantsConnection = false
+        }
         let notice = NoticePolicy.notice(
             previous: status.state, next: next.state,
-            wantsConnection: wantsConnection, recovering: isRecovering
+            wantsConnection: wantsConnection, recovering: isRecovering, willRetry: autoReconnect && setup == .ready
         )
         let reaction = StatusPolicy.reaction(
             previous: status.state, next: next.state, isFirstStatus: !hasStatus,
@@ -203,14 +244,21 @@ final class ConnectionModel {
         )
         hasStatus = true
         status = next
-        setup = Self.setup(for: next, hasSavedServer: hasSavedServer)
 
-        if notice == .lost { isRecovering = true }
+        if notice == .lost || notice == .lostRetrying { isRecovering = true }
         if next.state == .connected || !wantsConnection { isRecovering = false }
-        if let notice, showNotifications { Notifier.post(notice) }
+        if showNotifications {
+            if next.protectionUnverified && next.firewall == .failed && previous.firewall != .failed {
+                services.notify(.protectionFailed)
+            } else if let notice, !(notice == .restored && next.protectionUnverified) {
+                services.notify(notice)
+            }
+        }
+        guard setup == .ready, !next.cleanupPending else { return }
 
         switch reaction {
         case .connected(let adopt):
+            consecutiveFailures = 0
             reconnectAttempt = 0
             // a tunnel found at launch: keep it up
             if adopt { wantsConnection = true }
@@ -229,9 +277,10 @@ final class ConnectionModel {
         }
     }
 
-    private static func setup(for status: HelperStatus, hasSavedServer: Bool) -> Setup {
-        guard HelperClient.isInstalled, hasSavedServer, status.state != .unavailable else { return .needsSettings }
-        if let installed = status.helperVersion, let bundled = HelperPaths.bundledHelperVersion, installed < bundled {
+    private func setupForStatus(_ status: HelperStatus) -> Setup {
+        guard services.installed(), hasSavedServer, status.state != .unavailable else { return .needsSettings }
+        // A missing bundle resource must not enable a legacy helper.
+        if (status.helperVersion ?? 0) < (services.bundledVersion ?? 12) {
             return .needsUpdate
         }
         return .ready
@@ -240,54 +289,37 @@ final class ConnectionModel {
     // MARK: - Connect / disconnect
 
     func toggleConnection() async {
-        switch status.state {
-        case .connected, .connecting:
-            wantsConnection = false
-            cancelReconnect()
-            await perform(.down)
-        case .dropped where isReconnecting:
-            // reconnecting behind the kill-switch: stop and unblock traffic
+        if primaryDisconnects {
             await unblock()
-        default:
+        } else if canConnect {
             wantsConnection = true
+            consecutiveFailures = 0
             reconnectAttempt = 0
             cancelReconnect()
             await connect()
         }
     }
 
-    /// Disconnect: ends any session and turns the firewall off.
     func unblock() async {
+        guard canDisconnect else { return }
         wantsConnection = false
         cancelReconnect()
         await perform(.down)
     }
 
-    /// Stops a connect in progress. The helper's `down` ends the running `up`
-    /// and turns the firewall off; `up` then returns and the status is read.
+    /// Down interrupts up in the helper. The original operation owns both
+    /// completions and the final status read, in either completion order.
     func cancelConnect() async {
-        guard canCancel else { return }
-        isCancelling = true
+        guard canCancel, let operation else { return }
         wantsConnection = false
         cancelReconnect()
-        let result = await HelperClient.run(.down)
-        if !result.succeeded { lastError = HelperClient.explain(result.output) }
+        cancellation = Task { await services.run(.down) }
+        await operation.value
     }
 
     private func connect() async {
-        // One `up` at a time (the helper also refuses a second one).
-        guard !isBusy else { return }
-        let result = await perform(.up)
-        guard !result.succeeded else { return }
-        if HelperClient.isAuthenticationFailure(result.output) {
-            // Retrying a wrong password only risks locking the account.
-            wantsConnection = false
-            isRecovering = false
-            cancelReconnect()
-            if showNotifications { Notifier.post(.loginRejected) }
-        } else if wantsConnection, autoReconnect {
-            scheduleReconnect()
-        }
+        guard canConnect else { return }
+        await perform(.up)
     }
 
     private func cancelReconnect() {
@@ -295,27 +327,70 @@ final class ConnectionModel {
         reconnectTask = nil
     }
 
-    @discardableResult
-    private func perform(_ command: HelperClient.Command) async -> CommandResult {
+    private func perform(_ command: HelperClient.Command) async {
+        guard !isBusy else { return }
         beginCommand()
-        runningCommand = command
         lastError = ""
-        if command == .up { status.state = .connecting }
-        let result = await HelperClient.run(command)
-        // a cancelled connect fails on purpose: no error to show
-        if !result.succeeded && !isCancelling {
-            lastError = HelperClient.explain(result.output)
+        let task = Task { await execute(command) }
+        operation = task
+        await task.value
+    }
+
+    private func execute(_ command: HelperClient.Command) async {
+        runningCommand = command
+        if command == .up {
+            status.state = .connecting
+            status.firewall = .unknown
+        }
+        var result = await services.run(command)
+        let cancelled = cancellation != nil
+        if let cancellation {
+            runningCommand = .down
+            result = await cancellation.value
+        } else if command == .up {
+            // The process has exited, so Cancel can no longer interrupt it.
+            runningCommand = nil
+        }
+
+        var next = await services.status()
+        // A very early Cancel can reach sudo before up has taken its lock.
+        if cancelled, result.succeeded, let state = next?.state,
+           state == .connected || state == .connecting || state == .dropped {
+            result = await services.run(.down)
+            next = await services.status()
+        }
+
+        let rejected = !cancelled && command == .up && !result.succeeded &&
+            HelperClient.isAuthenticationFailure(result.output)
+        if rejected {
+            wantsConnection = false
+            isRecovering = false
+            cancelReconnect()
+            if showNotifications { services.notify(.loginRejected) }
+        }
+        if !result.succeeded { lastError = HelperClient.explain(result.output) }
+        if let next {
+            apply(next)
+        } else {
+            // Prefer a complete command reply over an indefinitely stale
+            // "connecting". After a failed down keep the retry action.
+            var fallback = HelperStatus.parse(result.output)
+            if fallback.state == .unavailable {
+                fallback = HelperStatus(state: .dropped, cleanupPending: cancelled || command == .down,
+                                        helperVersion: status.helperVersion)
+            }
+            fallback.firewall = .unknown
+            apply(fallback)
+        }
+        if !result.succeeded && !cancelled && command == .up && !rejected && status.state != .connected {
+            consecutiveFailures += 1
+            scheduleReconnect()
         }
         runningCommand = nil
-        isCancelling = false
+        cancellation = nil
+        operation = nil
         isBusy = false
-        let generation = commandGeneration
-        let next = await HelperClient.status()
-        // a newer command (a click, the reconnect timer) owns the state now
-        if let next, generation == commandGeneration { apply(next) }
-        // the status was just read: only pick the pace again
-        pokePolling(pollNow: false)
-        return result
+        pokePolling(pollNow: next == nil)
     }
 
     private func beginCommand() {
@@ -329,7 +404,8 @@ final class ConnectionModel {
     }
 
     private func scheduleReconnect() {
-        guard autoReconnect, wantsConnection, reconnectTask == nil else { return }
+        guard setup == .ready, !status.cleanupPending, autoReconnect, wantsConnection,
+              reconnectTask == nil else { return }
         let delay = policy.delay(forAttempt: reconnectAttempt)
         reconnectAttempt += 1
         reconnectTask = Task { [weak self] in
@@ -346,7 +422,7 @@ final class ConnectionModel {
     }
 
     func loadLog() async {
-        log = await HelperClient.run(.log).output
+        log = await services.run(.log).output
     }
 
     // MARK: - Settings
@@ -360,13 +436,13 @@ final class ConnectionModel {
     /// updates the helper). Returns an error message, or nil on success.
     func saveSettings(_ draft: ServerSettings) async -> String? {
         let settings = draft.normalized
-        let canKeepPassword = hasSavedServer && HelperClient.isInstalled
+        let canKeepPassword = hasSavedServer && services.installed()
         if let problem = settings.problems(hasSavedPassword: canKeepPassword).first {
             return Self.describe(problem)
         }
         guard !isBusy else { return String(localized: "Wait until the current operation finishes.") }
-        // the installer stops the tunnel; a cancelled or failed prompt leaves
-        // it as it was, so the wish to be connected comes back too
+        // A late install error may occur after down. Refresh the actual
+        // session before resuming any previous reconnect intent.
         let wanted = wantsConnection
         wantsConnection = false
         cancelReconnect()
@@ -376,6 +452,7 @@ final class ConnectionModel {
             try await PrivilegedInstaller.install(settings, hasSavedPassword: canKeepPassword)
         } catch {
             wantsConnection = wanted
+            if let next = await services.status() { apply(next) }
             return error.localizedDescription
         }
         host = settings.host
@@ -383,7 +460,7 @@ final class ConnectionModel {
         verifyCertificate = settings.verifyCertificate
         blockIPv6 = settings.blockIPv6
         hasSavedServer = true
-        if let next = await HelperClient.status() { apply(next) }
+        if let next = await services.status() { apply(next) }
         return nil
     }
 
@@ -398,10 +475,11 @@ final class ConnectionModel {
             try await PrivilegedInstaller.uninstall()
         } catch {
             wantsConnection = wanted
+            if let next = await services.status() { apply(next) }
             return error.localizedDescription
         }
         hasSavedServer = false
-        if let next = await HelperClient.status() { apply(next) }
+        if let next = await services.status() { apply(next) }
         return nil
     }
 
@@ -417,7 +495,7 @@ final class ConnectionModel {
     static func describe(_ problem: ServerSettings.Problem) -> String {
         switch problem {
         case .hostEmpty: String(localized: "Enter the server address.")
-        case .hostInvalidCharacters: String(localized: "The server address may contain only letters, digits, dots, dashes and :port, and must start with a letter or a digit.")
+        case .hostInvalidCharacters: String(localized: "Enter a valid hostname or IPv4 address, optionally followed by :port.")
         case .portInvalid: String(localized: "The port must be a number from 1 to 65535.")
         case .loginEmpty: String(localized: "Enter the login.")
         case .passwordEmpty: String(localized: "Enter the password.")

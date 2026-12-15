@@ -47,7 +47,6 @@
 
 /* Validation */
 "Enter the server address." = "Укажите адрес сервера.";
-"The server address may contain only letters, digits, dots, dashes and :port, and must start with a letter or a digit." = "Адрес сервера может содержать только латинские буквы, цифры, точки, дефисы и :порт и должен начинаться с буквы или цифры.";
 "The password is too long: at most 128 bytes (64 Cyrillic letters)." = "Пароль слишком длинный: не больше 128 байт (64 русские буквы).";
 "The port must be a number from 1 to 65535." = "Порт — число от 1 до 65535.";
 "Enter the login." = "Укажите логин.";
@@ -111,8 +110,28 @@
 "Show notifications" = "Показывать уведомления";
 "When the connection is lost or restored, and when the server rejects the login." = "Когда соединение теряется или восстанавливается и когда сервер отклоняет логин.";
 "VPN connection lost" = "VPN-соединение потеряно";
-"Internet traffic is blocked until the tunnel is back. Reconnecting…" = "Интернет-трафик заблокирован, пока туннель не восстановится. Переподключение…";
 "VPN connection restored" = "VPN-соединение восстановлено";
-"All traffic goes through the tunnel again." = "Весь трафик снова идёт через туннель.";
 "VPN login rejected" = "VPN: логин отклонён";
-"The server rejected the login or password. Internet traffic stays blocked until you disconnect." = "Сервер отклонил логин или пароль. Интернет-трафик заблокирован, пока вы не отключитесь.";
+
+/* Helper 12 */
+"another network operation is in progress" = "Выполняется другая сетевая операция";
+"disconnect incomplete — retry Disconnect" = "Отключение не завершено. Нажмите «Отключить» ещё раз.";
+"app bundle is incomplete" = "В приложении отсутствуют необходимые файлы";
+"could not restore all helper files" = "Не удалось восстановить все файлы сетевого помощника";
+"pppd exited before the tunnel was ready" = "Процесс pppd завершился до установки соединения";
+"PPP interface lost its IPv4 before the tunnel was ready" = "Интерфейс PPP потерял адрес IPv4 до установки соединения";
+"Enter a valid hostname or IPv4 address, optionally followed by :port." = "Укажите доменное имя или IPv4-адрес. Порт можно добавить через двоеточие.";
+"The VPN tunnel was interrupted. Reconnecting…" = "VPN-соединение прервано. Переподключение…";
+"Open Keid to reconnect or disconnect." = "Откройте Keid для повторного подключения или отключения.";
+"VPN protection not verified" = "Защита VPN не подтверждена";
+"The firewall could not be verified. Traffic may bypass the VPN." = "Не удалось подтвердить работу фаервола. Трафик может идти в обход VPN.";
+"The VPN tunnel is connected again." = "VPN-соединение восстановлено.";
+"Network cleanup is incomplete. Retry Disconnect." = "Не удалось восстановить сетевые настройки. Повторите отключение.";
+"IPv4 is blocked. IPv6 may bypass the VPN." = "IPv4 заблокирован. Трафик IPv6 может идти в обход VPN.";
+"Disconnect incomplete" = "Отключение не завершено";
+"Disconnecting…" = "Отключение…";
+"Retry Disconnect" = "Повторить отключение";
+"Reconnecting…" = "Переподключение…";
+"Protection not verified" = "Защита не подтверждена";
+"IPv4 only. IPv6 may bypass the VPN." = "Только IPv4. Трафик IPv6 может идти в обход VPN.";
+"VPN interrupted" = "VPN-соединение прервано";

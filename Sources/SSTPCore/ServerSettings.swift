@@ -48,15 +48,16 @@ public struct ServerSettings: Sendable, Equatable {
     public func problems(hasSavedPassword: Bool) -> [Problem] {
         let s = normalized
         var result: [Problem] = []
+        let parts = s.host.split(separator: ":", omittingEmptySubsequences: false)
         if s.host.isEmpty {
             result.append(.hostEmpty)
-        } else if !s.host.unicodeScalars.allSatisfy(Self.hostCharacters.contains)
-                    || !(s.host.unicodeScalars.first.map(Self.hostFirstCharacters.contains) ?? false) {
-            // a leading dash or dot: sstpc would read the host as an option
+        } else if parts.count > 2 || !Self.validName(parts[0]) || s.host.contains("/") {
             result.append(.hostInvalidCharacters)
-        } else if let colon = s.host.lastIndex(of: ":") {
-            let port = Int(s.host[s.host.index(after: colon)...])
-            if port == nil || !(1...65535).contains(port!) { result.append(.portInvalid) }
+        } else if parts.count == 2 {
+            let port = parts[1]
+            if !port.allSatisfy({ $0.isASCII && $0.isNumber }) || !(1...65535).contains(Int(port) ?? 0) {
+                result.append(.portInvalid)
+            }
         }
         if s.login.isEmpty { result.append(.loginEmpty) }
         if s.password.isEmpty && !hasSavedPassword { result.append(.passwordEmpty) }
@@ -82,7 +83,17 @@ public struct ServerSettings: Sendable, Equatable {
         ].joined(separator: "\n") + "\n"
     }
 
-    private static let hostFirstCharacters = CharacterSet(charactersIn:
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
-    private static let hostCharacters = hostFirstCharacters.union(CharacterSet(charactersIn: ".-:"))
+    private static func validName(_ name: Substring) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 253 else { return false }
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false)
+        if name.allSatisfy({ $0 == "." || ($0.isASCII && $0.isNumber) }) {
+            return labels.count == 4 && labels.allSatisfy {
+                UInt8($0) != nil && ($0.count == 1 || $0.first != "0")
+            }
+        }
+        return labels.allSatisfy { label in
+            (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                && label.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
 }

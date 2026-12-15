@@ -10,11 +10,20 @@
 # sstp-client are in scripts/patches (sstpc-*.patch).
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 WORK="$ROOT/build/deps"
 OUT="$ROOT/build/sstpc"
 MIN_MACOS=14.0
 ARCHS=${ARCHS:-"arm64 x86_64"}
+# Changing a pinned version, build option or patch invalidates local output.
+# Keep paths relative so the same cache also works on another CI runner.
+inputs=$(cd "$ROOT" && shasum -a 256 scripts/build-sstpc.sh scripts/patches/sstpc-*.patch)
+if [ "${1:-}" = --check ]; then
+	[ -x "$OUT/sstpc" ] && [ -f "$OUT/LICENSE.OpenSSL" ] &&
+		[ "$inputs" = "$(cat "$OUT/inputs.sha256" 2>/dev/null)" ] &&
+		lipo "$OUT/sstpc" -verify_arch arm64 x86_64 || exit 1
+	exit 0
+fi
 JOBS=$(sysctl -n hw.ncpu)
 
 OPENSSL_VER=3.5.9
@@ -58,7 +67,7 @@ build_arch(){
 	# stack canaries and checked libc calls: sstpc runs as root and parses
 	# what the network sends
 	_cflags="-arch $_arch -mmacosx-version-min=$MIN_MACOS -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
-	rm -rf "$WORK/$_arch"; mkdir -p "$_prefix"
+	rm -rf "${WORK:?}/${_arch:?}"; mkdir -p "$_prefix"
 
 	# no-module: the legacy provider (MD4, needed by MS-CHAPv2) is compiled
 	# into libcrypto instead of a separate legacy.dylib the app does not ship.
@@ -128,11 +137,12 @@ if grep -q "password from standard input" "$_smoke"; then
 	die "sstpc did not take the password from stdin (scripts/patches not applied?)"
 fi
 rm -f "$_smoke"
-_first="$WORK/$(echo $ARCHS | cut -d' ' -f1)"
+_first="$WORK/$(echo "$ARCHS" | cut -d' ' -f1)"
 cp "$_first"/sstp-client-*/COPYING "$OUT/COPYING.sstp-client"
 cp "$_first"/openssl-*/LICENSE.txt "$OUT/LICENSE.OpenSSL"
 cp "$_first"/libevent-*/LICENSE "$OUT/LICENSE.libevent"
 printf 'sstp-client %s\nOpenSSL %s\nlibevent %s\n' "$SSTP_VER" "$OPENSSL_VER" "$LIBEVENT_VER" > "$OUT/VERSIONS"
+printf '%s\n' "$inputs" > "$OUT/inputs.sha256"
 # the per-architecture build trees (~430 MB) are rebuilt from scratch every
 # time; the verified tarballs in $WORK/src stay as a download cache
 for a in $ARCHS; do rm -rf "${WORK:?}/$a"; done

@@ -13,7 +13,7 @@ struct SSTPClientApp: App {
         MenuBarExtra {
             PanelView(model: model)
         } label: {
-            Image(nsImage: MenuBarIcon.image(for: model.status.state))
+            Image(nsImage: MenuBarIcon.image(for: model))
         }
         .menuBarExtraStyle(.window)
 

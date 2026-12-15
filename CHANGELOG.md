@@ -15,6 +15,22 @@ Both bugs are fixed on the router side. No changes to Keid are needed; update th
 
 ---
 
+## [1.2.2] — 2026-12-15
+
+Open Settings and click **Save and Update Helper** to install network helper version 12. You can still disconnect an existing session before updating.
+
+### Fixed
+- Keid applies the kill-switch before server lookup. The panel checks firewall health separately from PPP and warns when protection cannot be verified.
+- A failed disconnect retains pending cleanup records. **Retry Disconnect** finishes cleanup without reconnecting or reloading the firewall.
+- Keid leaves conflicting routes intact and checks each recorded route before removing it.
+- Cancel waits for both helper commands and refreshes status before enabling another connection. Older helpers no longer reconnect automatically. Repeated wake events respect the retry delay after consecutive failures.
+- Local builds refresh the bundled sstpc after changes to pinned dependencies or patches.
+- The installer validates files before stopping the session and restores previous files if a replacement fails.
+- Both the app and installer reject malformed hostnames, ambiguous IPv4 addresses and multiple ports. Notifications respect the auto-reconnect setting. The panel distinguishes IPv4-only protection and reports incomplete cleanup.
+
+### Tests
+- Added connection model tests and regression coverage for firewall failures, route conflicts, cancellation, and installer rollback. `make test` also runs Swift Testing with compatible Command Line Tools.
+
 ## [1.2.1] — 2026-11-27
 
 After replacing Keid in Applications, open Settings and click **Save and Update Helper** to install network helper version 11.

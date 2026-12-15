@@ -24,13 +24,15 @@
 
 ---
 
+**Updating to 1.2.2**. Open Settings and click **Save and Update Helper** to install version 12. Disconnect remains available before updating. Use **Retry Disconnect** if network cleanup was interrupted.
+
 ## Features
 
 - **One click** to connect and disconnect from the menu bar; the icon shows the state at a glance.
 - **Server, login and password in the app** — no config files, no Terminal.
 - **All traffic through the tunnel** (full tunnel): IPv4 and DNS go through your home router, so its routing rules apply, including domain-based ones.
-- **IPv6 leak protection:** IPv6 is blocked while connected, so nothing bypasses the VPN.
-- **Kill-switch (firewall):** from **Connect** until **Disconnect**, nothing leaves the Mac outside the tunnel — not while connecting, not after a drop, a wrong password or any other failure, and not from apps bound to Wi-Fi. Only the SSTP server and the local network stay reachable.
+- **IPv6 leak protection** is on by default. If disabled, IPv6 can bypass the VPN.
+- **Firewall kill-switch**. Keid enables the firewall before looking up the server. The rules stay in place after a drop or a rejected login until you disconnect. The panel warns you if it cannot verify protection.
 - **Auto-reconnect** after a Wi-Fi change, sleep or a server restart — at once when the network returns or the Mac wakes, and a dead tunnel is noticed within 20 s; stops at once if the server rejects the password, so the account is not locked out.
 - **Notifications** when the connection is lost or restored and when the login is rejected; traffic counters in the panel.
 - **Strict TLS certificate check** by default (can be turned off for self-signed certificates).
@@ -100,7 +102,7 @@ Keid.app (menu bar, runs as you)
 |---|---|
 | Routes | four `/2` routes via `ppp0` (more specific than the Wi-Fi default, which stays untouched), plus a `/32` to the SSTP server via the original gateway so the tunnel does not route into itself |
 | DNS | the server's DNS becomes the system DNS while connected |
-| Kill-switch | pf rules (restored within seconds if another program disables pf or flushes them) in the anchor `com.apple/sstp-mac-client` (`/etc/pf.conf` is not changed): outgoing traffic is allowed only through the tunnel, to the SSTP server, to the networks the Mac is directly attached to (not every private range), link-local/multicast and DHCP; everything else is refused, IPv6 included. On from Connect until Disconnect (or uninstall, or a restart of the Mac) |
+| Kill-switch | The helper checks pf and the `com.apple/sstp-mac-client` anchor on each status poll and attempts to repair them. If another program disables pf, traffic can bypass the VPN until recovery. Exceptions include SSTP, its DNS lookup, directly attached private networks, link-local traffic, multicast and DHCP. |
 | Server name | while the firewall is on, the server's address is resolved by the helper itself (`dig` as `nobody`, the only user the firewall lets reach the DNS servers — apps' DNS stays blocked) and written to `/etc/hosts` with a `# sstp-mac-client` mark; removed on Disconnect |
 | IPv6 | `::/1` and `8000::/1` are rejected while connected (the tunnel carries IPv4 only); if they cannot be set, connecting fails |
 | Credentials | `/etc/sstp-mac-client/server.conf`, root-only (600), written only through the administrator prompt |
@@ -122,7 +124,7 @@ Requires macOS 14+, Command Line Tools (`xcode-select --install`) and `pkg-confi
 ```bash
 make sstpc   # static universal sstpc (pinned, checksummed sources)
 make dmg     # helper tests, build/Keid.app and build/Keid-<version>.dmg
-make test    # helper tests + swift test (swift test needs Xcode for the Testing framework)
+make test    # helper tests and Swift Testing (Xcode or compatible Command Line Tools)
 make icon    # redraw docs/icon.png and docs/social-preview.png
 ```
 
@@ -162,7 +164,6 @@ Ideas for later, not promised:
 - **Shortcuts and Siri** (App Intents): “Connect VPN” and “Disconnect VPN” in Shortcuts and Spotlight.
 - **Several servers** (profiles) to switch between.
 - **Certificate pinning** for self-signed servers: remember the certificate on the first connect and warn when it changes, instead of turning the check off.
-- **Unit tests for the connection model** (needs Xcode to run).
 
 ## License
 

@@ -18,16 +18,22 @@ enum Notifier {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let content = UNMutableNotificationContent()
         switch notice {
-        case .lost:
+        case .lost, .lostRetrying:
             content.title = String(localized: "VPN connection lost")
-            content.body = String(localized: "Internet traffic is blocked until the tunnel is back. Reconnecting…")
+            content.body = notice == .lostRetrying
+                ? String(localized: "The VPN tunnel was interrupted. Reconnecting…")
+                : String(localized: "Open Keid to reconnect or disconnect.")
+            content.sound = .default
+        case .protectionFailed:
+            content.title = String(localized: "VPN protection not verified")
+            content.body = String(localized: "The firewall could not be verified. Traffic may bypass the VPN.")
             content.sound = .default
         case .restored:
             content.title = String(localized: "VPN connection restored")
-            content.body = String(localized: "All traffic goes through the tunnel again.")
+            content.body = String(localized: "The VPN tunnel is connected again.")
         case .loginRejected:
             content.title = String(localized: "VPN login rejected")
-            content.body = String(localized: "The server rejected the login or password. Internet traffic stays blocked until you disconnect.")
+            content.body = String(localized: "The server rejected the login or password. Check them in Settings.")
             content.sound = .default
         }
         let request = UNNotificationRequest(identifier: "connection", content: content, trigger: nil)
