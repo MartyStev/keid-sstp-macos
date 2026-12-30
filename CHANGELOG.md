@@ -15,6 +15,22 @@ Both bugs are fixed on the router side. No changes to Keid are needed; update th
 
 ---
 
+## [1.2.3] — 2026-12-30
+
+Open Settings and click **Save and Update Helper** to install helper 13 and the new `sstpc`. Leave the password field empty to keep the saved password. Existing tunnels can still be disconnected with the old helper.
+
+### Security
+- Updated [sstp-client to 1.0.22](https://gitlab.com/sstp-project/sstp-client/-/raw/1.0.22/NEWS). With verification enabled, the certificate must match the configured server name or IP as well as a trusted chain (CVE-2026-151695). The update also fixes HTTP response parsing (CVE-2026-138700).
+- Updated [OpenSSL to 3.5.10 LTS](https://openssl-library.org/news/openssl-3.5-notes/). The app and installer reject control characters in credentials before sstpc would refuse them.
+
+### Performance
+- Read 64-bit interface counters directly from macOS while the panel is visible. Background checks still monitor the tunnel and firewall.
+- Strip unreachable code when linking the universal `sstpc`.
+
+### Tests and maintenance
+- Added loopback TLS and stdin tests for the bundled binary, native upstream tests, helper upgrade and traffic counter coverage.
+- Added a weekly and manual read-only dependency check with offline tests.
+
 ## [1.2.2] — 2026-12-15
 
 Open Settings and click **Save and Update Helper** to install network helper version 12. You can still disconnect an existing session before updating.

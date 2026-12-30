@@ -20,7 +20,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 LC_ALL=C
 export PATH LC_ALL
 
-HELPER_VERSION=12
+HELPER_VERSION=13
 BASE=/Library/PrivilegedHelperTools/sstp-mac-client
 SSTPC=$BASE/sstpc
 CONF=/etc/sstp-mac-client/server.conf
@@ -51,8 +51,7 @@ die(){ printf 'error=%s\n' "$*"; exit 1; }
 # a log that cannot be written (disk full) must not abort a half-done command
 logl(){ { printf '%s sstp-helper: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; } 2>/dev/null || true; }
 
-# sstpc formats `password "…"` into a 255-byte buffer and writes the full
-# formatted length: a longer password would make it write past the buffer.
+# Keep the app and installer limit, below the stdin patch's 256-byte buffer.
 MAX_PASS_BYTES=128
 check_password_length(){
 	[ "$(printf '%s' "$1" | wc -c | tr -d ' ')" -le "$MAX_PASS_BYTES" ] || die "the password is too long (at most 128 bytes)"
@@ -64,9 +63,8 @@ load_conf(){
 	. "$CONF"
 	VERIFY_CERT=${VERIFY_CERT:-1}
 	BLOCK_IPV6=${BLOCK_IPV6:-1}
-	# The certificate is checked against the system roots (root-owned, SIP) and
-	# sstpc compares its CN with the server name. Self-signed servers need
-	# VERIFY_CERT=0, which downgrades errors to warnings.
+	# sstpc 1.0.22 checks the chain against the system roots and verifies
+	# the DNS name or IP without the port. Only an explicit opt-out warns.
 	if [ "$VERIFY_CERT" = 1 ]; then
 		TLS_OPTS="--ca-cert /etc/ssl/cert.pem --tls-ext"
 	else
@@ -134,7 +132,7 @@ write_options(){
 }
 
 # sstpc launches pppd, not the other way round (pty + --nolaunchpppd):
-# sstpc 1.0.20 without the pppd plugin only watches MS-CHAPv2 and derives the
+# sstpc without the pppd plugin only watches MS-CHAPv2 and derives the
 # keys for SSTP Call-Connected (auth_check) when pppd is its child. In pty
 # mode PPP comes up but the server never passes data and drops the session.
 # Password: never on a command line — `--password -` makes our patched sstpc

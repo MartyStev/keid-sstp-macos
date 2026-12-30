@@ -8,8 +8,8 @@ Their license texts are inside the app at
 
 | Component | Version | License | Source |
 |---|---|---|---|
-| sstp-client (`sstpc`) | 1.0.20 | GPL-2.0-or-later | https://gitlab.com/sstp-project/sstp-client |
-| OpenSSL (statically linked into `sstpc`) | 3.5.9 | Apache-2.0 | https://github.com/openssl/openssl |
+| sstp-client (`sstpc`) | 1.0.22 | GPL-2.0-or-later | https://gitlab.com/sstp-project/sstp-client |
+| OpenSSL (statically linked into `sstpc`) | 3.5.10 | Apache-2.0 | https://github.com/openssl/openssl |
 | libevent (statically linked into `sstpc`) | 2.1.13-stable | BSD-3-Clause | https://github.com/libevent/libevent |
 
 `sstpc` links OpenSSL 3 (Apache-2.0), which is compatible with GPL version 3

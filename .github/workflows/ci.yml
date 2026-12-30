@@ -29,6 +29,9 @@ jobs:
       - name: Swift tests
         run: swift test
 
+      - name: Dependency checker tests
+        run: make test-tools
+
       # Not for release tags: a release builds sstpc from the pinned,
       # checksummed sources instead of trusting a cached binary that runs as root.
       - name: Cache sstpc
@@ -38,13 +41,14 @@ jobs:
           path: build/sstpc
           key: sstpc-${{ hashFiles('scripts/build-sstpc.sh', 'scripts/patches/*') }}
 
-      - name: Build sstpc
-        run: test -f build/sstpc/LICENSE.OpenSSL || sh scripts/build-sstpc.sh
+      - name: Build app and verify the sstpc cache
+        run: sh scripts/build-app.sh
 
-      - name: Build app and DMG
-        run: |
-          sh scripts/build-app.sh
-          sh scripts/make-dmg.sh
+      - name: Test bundled sstpc on loopback
+        run: SSTPC=build/Keid.app/Contents/Resources/sstpc python3 -B scripts/test_tls.py
+
+      - name: Build DMG
+        run: sh scripts/make-dmg.sh
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

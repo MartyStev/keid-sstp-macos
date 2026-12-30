@@ -46,7 +46,8 @@ check 'printf "%s\n" "$args" | grep -qxF "[DOMAIN\\alex]"' "login reaches sstpc 
 check 'printf "%s\n" "$args" | grep -qxF "<stdin:p'"'"'a\\ss&\$x ;|>"' "password reaches sstpc verbatim, through stdin"
 check '! printf "%s\n" "$args" | grep -qF "[p'"'"'a" && printf "%s\n" "$args" | grep -qxF "[-]"' "the password is not on the command line"
 check 'printf "%s\n" "$args" | grep -qxF "[vpn.example.com:4443]"' "host with port reaches sstpc"
-check 'printf "%s\n" "$args" | grep -qxF "[/etc/ssl/cert.pem]"' "strict TLS by default"
+check 'printf "%s\n" "$args" | grep -qxF "[--ca-cert]" && printf "%s\n" "$args" | grep -qxF "[/etc/ssl/cert.pem]"' "strict TLS by default"
+check '! printf "%s\n" "$args" | grep -qxF "[--cert-warn]"' "strict TLS never downgrades verification errors"
 
 sed -i '' 's/^VERIFY_CERT=1/VERIFY_CERT=0/' "$T/server.conf"; rm -f "$T/log"
 helper 't) load_conf; start_sstpc; sleep 1'
@@ -413,7 +414,7 @@ rm -rf "${T:?}/run" "$T/none.pid"
 
 helper 't) true'
 check '[ "$(sh "$T/h.sh" status | head -1)" = state=disconnected ]' "status when idle"
-check 'sh "$T/h.sh" status | grep -qx "version=[0-9]*"' "status reports the helper version"
+check 'sh "$T/h.sh" status | grep -qx "version=13"' "status identifies the helper shipping the updated sstpc"
 check 'sh "$T/h.sh" down | grep -qx state=disconnected' "down when idle"
 mkdir -p "$T/run"; : > "$T/route.log"; echo 192.0.2.1 > "$T/run/pinned"
 check '[ "$(sh "$T/h.sh" status | head -1)" = state=dropped ]' "leftover routes report a dropped session"
@@ -490,6 +491,9 @@ check 'validate vpn.example.com:99999 alex pw | grep -q error=' "installer rejec
 check 'validate vpn.example.com alex "a\"b" | grep -q error=' "installer rejects double quote in password"
 check 'validate vpn.example.com alex "a\\b" | grep -q error=' "installer rejects backslash in password"
 check 'validate vpn.example.com "" pw | grep -q error=' "installer rejects empty login"
+check 'validate vpn.example.com "$(printf "a\tb")" pw | grep -q "control characters"' "installer rejects control characters in login"
+check 'validate vpn.example.com alex "$(printf "a\177b")" | grep -q "control characters"' "installer rejects control characters in password"
+check 'validate vpn.example.com алекс пароль | grep -qx valid' "UTF-8 credential bytes are not control characters"
 check 'validate -vpn.example.com alex pw | grep -q error=' "installer rejects a host that looks like an option"
 long=$(printf '%0129d' 0)
 check 'validate vpn.example.com alex "$long" | grep -q error=' "installer rejects a password too long for sstpc"

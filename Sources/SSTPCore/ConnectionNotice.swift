@@ -29,7 +29,7 @@ public enum NoticePolicy {
     }
 }
 
-/// Bytes through an interface, from `netstat -ibn -I <if>`.
+/// Byte totals for a single network interface.
 public struct TrafficCounters: Sendable, Equatable {
     public var received: Int64
     public var sent: Int64
@@ -37,19 +37,5 @@ public struct TrafficCounters: Sendable, Equatable {
     public init(received: Int64, sent: Int64) {
         self.received = received
         self.sent = sent
-    }
-
-    /// The `<Link#n>` line holds the totals. It ends with Ipkts Ierrs Ibytes
-    /// Opkts Oerrs Obytes Coll; the Address column before them is empty for
-    /// ppp, so the fields are counted from the end.
-    public static func parse(netstat: String) -> TrafficCounters? {
-        for line in netstat.split(whereSeparator: \.isNewline) where line.contains("<Link#") {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 7,
-                  let received = Int64(fields[fields.count - 5]),
-                  let sent = Int64(fields[fields.count - 2]) else { return nil }
-            return TrafficCounters(received: received, sent: sent)
-        }
-        return nil
     }
 }

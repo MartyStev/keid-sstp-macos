@@ -91,14 +91,6 @@ enum ProcessRunner {
     }
 }
 
-/// Byte counters of an interface (`netstat` needs no privileges).
-enum InterfaceStats {
-    static func read(_ interface: String) async -> TrafficCounters? {
-        let result = await ProcessRunner.run("/usr/sbin/netstat", ["-ibn", "-I", interface], timeout: 5)
-        return result.succeeded ? TrafficCounters.parse(netstat: result.output) : nil
-    }
-}
-
 /// The unprivileged side: `sudo -n sstp-helper <command>`. sudoers allows
 /// exactly up/down/status/log without a password.
 enum HelperClient {

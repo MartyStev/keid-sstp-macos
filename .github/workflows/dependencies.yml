@@ -1,0 +1,30 @@
+name: Bundled dependency updates
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check published releases against the build pins
+        run: |
+          result=0
+          python3 scripts/check_dependencies.py > "$RUNNER_TEMP/versions" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/versions"
+          sed 's/^/- /' "$RUNNER_TEMP/versions" >> "$GITHUB_STEP_SUMMARY"
+          case "$result" in
+            0) ;;
+            1) echo "::warning::New dependencies available. Review the upstream changes and SHA-256 pins." ;;
+            *) echo "::error::Dependency check incomplete. See the job summary." ;;
+          esac
+          exit "$result"

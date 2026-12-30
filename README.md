@@ -24,7 +24,7 @@
 
 ---
 
-**Updating to 1.2.2**. Open Settings and click **Save and Update Helper** to install version 12. Disconnect remains available before updating. Use **Retry Disconnect** if network cleanup was interrupted.
+**Updating to 1.2.3** — Open Settings and click **Save and Update Helper** to install helper 13 and the updated `sstpc`. Leave the password blank to keep it. You can still disconnect before updating. With certificate verification enabled, the server name or IP must match the certificate.
 
 ## Features
 
@@ -113,7 +113,7 @@ Uninstall: **Settings → Uninstall Helper…**, then drag the app to the Trash.
 
 ### Known limits
 
-- The password cannot contain a double quote (`"`) or a backslash (`\`) — `sstpc` passes it to `pppd` unescaped.
+- Keid accepts passwords up to 128 UTF-8 bytes and excludes double quotes (`"`) and backslashes (`\`). Logins and passwords cannot contain ASCII control characters.
 - MS-CHAPv2 authentication only (the SSTP default); EAP and client certificates are not supported.
 - IPv4 inside the tunnel only.
 
@@ -124,11 +124,17 @@ Requires macOS 14+, Command Line Tools (`xcode-select --install`) and `pkg-confi
 ```bash
 make sstpc   # static universal sstpc (pinned, checksummed sources)
 make dmg     # helper tests, build/Keid.app and build/Keid-<version>.dmg
-make test    # helper tests and Swift Testing (Xcode or compatible Command Line Tools)
+make test    # helper, Swift and offline dependency checker tests
+make test-tls   # build sstpc if needed, then test it against a local TLS server
+make check-deps # compare the pins with GitHub and GitLab releases
 make icon    # redraw docs/icon.png and docs/social-preview.png
 ```
 
-Signing for distribution: set `CODESIGN_IDENTITY="Developer ID Application: …"`, and `NOTARY_PROFILE` for notarization (see the comments in `scripts/`). CI (GitHub Actions, macOS 15) runs the tests on every push and attaches the DMG to a release for every `v*` tag.
+The tests use Swift Testing (Xcode or compatible Command Line Tools) and Python 3.9+ with its standard library. The TLS tests use temporary certificates on loopback and stop before starting PPP. CI runs them against the signed app bundle.
+
+The weekly **Bundled dependency updates** workflow can also run manually. It checks stable releases of sstp-client and libevent and the pinned OpenSSL LTS branch. Exit code 1 flags an available update, and 2 means the check was incomplete. Update versions and SHA-256 values manually in `scripts/build-sstpc.sh`, update `THIRD_PARTY_NOTICES.md` and bump `HELPER_VERSION` so installed copies are refreshed.
+
+For distribution, set `CODESIGN_IDENTITY="Developer ID Application: …"` and `NOTARY_PROFILE` for notarization (see the comments in `scripts/`). CI (GitHub Actions, macOS 15) runs the tests on every push and attaches the DMG to a release for every `v*` tag.
 
 ## Project layout
 

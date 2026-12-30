@@ -24,11 +24,11 @@ public struct ServerSettings: Sendable, Equatable {
         case portInvalid
         case loginEmpty
         case passwordEmpty
-        /// A double quote or a backslash: pppd would read a different password.
+        /// A double quote or a backslash, as in the installer.
         case passwordHasUnsupportedCharacter
-        /// Longer than sstpc's buffer for `password "…"` can hold safely.
         case passwordTooLong
         case containsNewline
+        case credentialControlCharacter
     }
 
     /// Host and login trimmed; the password is kept verbatim.
@@ -39,8 +39,7 @@ public struct ServerSettings: Sendable, Equatable {
         return copy
     }
 
-    /// sstpc formats `password "…"` into a 255-byte buffer and writes the
-    /// whole formatted length, so a longer password overruns it.
+    /// Matches the installer and leaves room for the newline in the stdin patch.
     public static let maxPasswordBytes = 128
 
     /// - Parameter hasSavedPassword: an empty password is fine when one is
@@ -65,6 +64,9 @@ public struct ServerSettings: Sendable, Equatable {
         if s.password.utf8.count > Self.maxPasswordBytes { result.append(.passwordTooLong) }
         if [s.host, s.login, s.password].contains(where: { $0.contains(where: \.isNewline) }) {
             result.append(.containsNewline)
+        } else if [s.login, s.password].contains(where: { $0.utf8.contains { $0 < 0x20 || $0 == 0x7f } }) {
+            // sstp-client 1.0.22 refuses these before starting pppd.
+            result.append(.credentialControlCharacter)
         }
         return result
     }

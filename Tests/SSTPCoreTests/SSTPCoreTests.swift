@@ -129,7 +129,18 @@ struct ServerSettingsTests {
         #expect(settings(password: "a\nb").problems(hasSavedPassword: false) == [.containsNewline])
     }
 
-    @Test("limits the password to what sstpc's buffer holds")
+    @Test("rejects ASCII controls refused by sstpc before saving settings")
+    func credentialControls() {
+        for control in ["\t", "\u{0}", "\u{1b}", "\u{7f}"] {
+            let value = "a\(control)b"
+            for entry in [settings(login: value), settings(password: value)] {
+                #expect(entry.problems(hasSavedPassword: false) == [.credentialControlCharacter])
+                #expect(entry.settingsFileContents(hasSavedPassword: false) == nil)
+            }
+        }
+    }
+
+    @Test("counts the password limit in bytes")
     func passwordLength() {
         let longest = String(repeating: "a", count: ServerSettings.maxPasswordBytes)
         #expect(settings(password: longest).problems(hasSavedPassword: false).isEmpty)
@@ -311,25 +322,6 @@ struct ReconnectNowTests {
         #expect(!StatusPolicy.reconnectsNow(state: .connecting, wantsConnection: true, autoReconnect: true))
         #expect(!StatusPolicy.reconnectsNow(state: .dropped, wantsConnection: false, autoReconnect: true))
         #expect(!StatusPolicy.reconnectsNow(state: .dropped, wantsConnection: true, autoReconnect: false))
-    }
-}
-
-@Suite("TrafficCounters")
-struct TrafficCountersTests {
-    @Test("reads the byte counters of the link line, with or without a hardware address")
-    func parse() {
-        let ppp = """
-        Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
-        ppp0       1500  <Link#21>                          1234     0     567890     2345     0     123456     0
-        ppp0       1500  172.16.3/24   172.16.3.33          1234     -     567890     2345     -     123456     -
-        """
-        #expect(TrafficCounters.parse(netstat: ppp) == TrafficCounters(received: 567_890, sent: 123_456))
-        let en0 = """
-        Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
-        en0        1500  <Link#15>   66:9f:5d:7e:a1:41 83251829     0 97177721294 40869030     0 21193582889     0
-        """
-        #expect(TrafficCounters.parse(netstat: en0) == TrafficCounters(received: 97_177_721_294, sent: 21_193_582_889))
-        #expect(TrafficCounters.parse(netstat: "netstat: interface ppp0 does not exist") == nil)
     }
 }
 

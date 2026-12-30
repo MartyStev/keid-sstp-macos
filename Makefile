@@ -1,12 +1,23 @@
 # Keid — SSTP VPN client for the macOS menu bar.
 
-.PHONY: test test-swift test-helpers sstpc app dmg icon clean
+.PHONY: test test-swift test-helpers test-tools test-tls check-deps sstpc app dmg icon clean
 
 # Recent Command Line Tools include Swift Testing but may lack the
 # _Testing_Foundation overlay. These suites use only the base framework.
 CLT_FRAMEWORKS := /Library/Developer/CommandLineTools/Library/Developer/Frameworks
 XCODE_DEV := $(firstword $(wildcard /Applications/Xcode*.app/Contents/Developer))
-test: test-helpers test-swift
+test: test-helpers test-swift test-tools
+
+test-tools:
+	python3 -B -m unittest discover -s Tests/Scripts
+
+## Integration tests use only a temporary loopback server and a test certificate.
+test-tls:
+	sh scripts/build-sstpc.sh --check || sh scripts/build-sstpc.sh
+	python3 -B scripts/test_tls.py
+
+check-deps:
+	python3 -B scripts/check_dependencies.py
 
 test-swift:
 	@if xcrun --find xctest >/dev/null 2>&1; then \

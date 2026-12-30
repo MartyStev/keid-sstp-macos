@@ -26,16 +26,16 @@ if [ "${1:-}" = --check ]; then
 fi
 JOBS=$(sysctl -n hw.ncpu)
 
-OPENSSL_VER=3.5.9
-OPENSSL_SHA=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
+OPENSSL_VER=3.5.10
+OPENSSL_SHA=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 OPENSSL_URL=https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VER/openssl-$OPENSSL_VER.tar.gz
 
 LIBEVENT_VER=2.1.13-stable
 LIBEVENT_SHA=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
 LIBEVENT_URL=https://github.com/libevent/libevent/releases/download/release-$LIBEVENT_VER/libevent-$LIBEVENT_VER.tar.gz
 
-SSTP_VER=1.0.20
-SSTP_SHA=6c84b6cdcc21ebea6daeb8c5356dcdfd8681f4981a734f8485ed0b31fc30aadd
+SSTP_VER=1.0.22
+SSTP_SHA=12c44094fd72170b1be43b5e14cc98669880f12e29a02607459c2bbcc10490de
 SSTP_URL=https://gitlab.com/sstp-project/sstp-client/-/releases/$SSTP_VER/downloads/dist-gzip/sstp-client-$SSTP_VER.tar.gz
 
 log(){ printf '==> %s\n' "$*"; }
@@ -90,15 +90,18 @@ build_arch(){
 	log "[$_arch] sstp-client $SSTP_VER"
 	_src=$(unpack "$SSTP_TGZ" "$_arch")
 	for _p in "$ROOT"/scripts/patches/sstpc-*.patch; do
-		patch -s -p1 -d "$_src" < "$_p" || die "[$_arch] patch failed: $(basename "$_p")"
+		patch -s -F0 -p1 -d "$_src" < "$_p" || die "[$_arch] patch failed: $(basename "$_p")"
 	done
 	( cd "$_src" &&
 	  PKG_CONFIG_PATH="$_prefix/lib/pkgconfig" PKG_CONFIG_LIBDIR="$_prefix/lib/pkgconfig" \
-	  CFLAGS="$_cflags" LDFLAGS="-arch $_arch -mmacosx-version-min=$MIN_MACOS" \
+	  CFLAGS="$_cflags" LDFLAGS="-arch $_arch -mmacosx-version-min=$MIN_MACOS -Wl,-dead_strip" \
 	  ./configure --host="$(host_triple "$_arch")" --prefix="$_prefix" \
 		--disable-shared --enable-static --disable-ppp-plugin \
 		--with-runtime-dir=/var/run/sstpc >/dev/null &&
 	  make -j"$JOBS" >/dev/null )
+	if [ "$_arch" = "$(uname -m)" ]; then
+		make -C "$_src/src" -j"$JOBS" check
+	fi
 	cp "$_src/src/sstpc" "$WORK/$_arch/sstpc"
 
 	# Nothing outside /usr/lib and /System may be linked dynamically.

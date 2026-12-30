@@ -8,6 +8,7 @@ import SSTPCore
 struct ConnectionServices {
     var run: (HelperClient.Command) async -> CommandResult = { await HelperClient.run($0) }
     var status: () async -> HelperStatus? = { await HelperClient.status() }
+    var readTraffic: (String) -> TrafficCounters? = InterfaceStats.read
     var installed: () -> Bool = { HelperClient.isInstalled }
     var bundledVersion: Int? = HelperPaths.bundledHelperVersion
     var notify: (ConnectionNotice) -> Void = { Notifier.post($0) }
@@ -50,11 +51,15 @@ final class ConnectionModel {
     var showNotifications: Bool { didSet { defaults.set(showNotifications, forKey: Keys.notify) } }
     private(set) var hasSavedServer: Bool { didSet { defaults.set(hasSavedServer, forKey: Keys.saved) } }
     private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
-    /// Bytes through the tunnel interface while connected.
+    /// Bytes through the current tunnel, sampled only for the open panel.
     private(set) var traffic: TrafficCounters?
     /// The panel is open: poll often so it stays current.
     var isPanelVisible = false {
-        didSet { if isPanelVisible != oldValue { pokePolling() } }
+        didSet {
+            guard isPanelVisible != oldValue else { return }
+            if !isPanelVisible { traffic = nil }
+            pokePolling(pollNow: isPanelVisible)
+        }
     }
 
     /// The user asked to be connected; drives automatic reconnection.
@@ -184,18 +189,10 @@ final class ConnectionModel {
         guard let next else {
             // A timeout cannot certify that the previous pf state is still current.
             status.firewall = .unknown
-            return
-        }
-        apply(next)
-        await updateTraffic()
-    }
-
-    private func updateTraffic() async {
-        guard status.state == .connected, !status.interface.isEmpty else {
             traffic = nil
             return
         }
-        traffic = await InterfaceStats.read(status.interface)
+        apply(next)
     }
 
     // MARK: - Network and wake
@@ -244,6 +241,11 @@ final class ConnectionModel {
         )
         hasStatus = true
         status = next
+        if isPanelVisible, next.state == .connected, !next.interface.isEmpty {
+            traffic = services.readTraffic(next.interface)
+        } else {
+            traffic = nil
+        }
 
         if notice == .lost || notice == .lostRetrying { isRecovering = true }
         if next.state == .connected || !wantsConnection { isRecovering = false }
@@ -280,9 +282,8 @@ final class ConnectionModel {
     private func setupForStatus(_ status: HelperStatus) -> Setup {
         guard services.installed(), hasSavedServer, status.state != .unavailable else { return .needsSettings }
         // A missing bundle resource must not enable a legacy helper.
-        if (status.helperVersion ?? 0) < (services.bundledVersion ?? 12) {
-            return .needsUpdate
-        }
+        guard let required = services.bundledVersion, let installed = status.helperVersion,
+              installed >= required else { return .needsUpdate }
         return .ready
     }
 
@@ -502,6 +503,7 @@ final class ConnectionModel {
         case .passwordTooLong: String(localized: "The password is too long: at most 128 bytes (64 Cyrillic letters).")
         case .passwordHasUnsupportedCharacter: String(localized: "The password cannot contain a double quote (\") or a backslash (\\).")
         case .containsNewline: String(localized: "Fields cannot contain line breaks.")
+        case .credentialControlCharacter: String(localized: "Login and password cannot contain control characters.")
         }
     }
 }

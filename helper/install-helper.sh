@@ -61,11 +61,9 @@ validate(){
 	' || die "invalid server address"
 	[ -n "$LOGIN" ] || die "login is empty"
 	[ -n "$PASS" ] || die "password is empty"
-	# sstpc writes the password into a pppd options file as password "…"
-	# without escaping: pppd would end the word at a double quote and treat a
-	# backslash as an escape, so the server would get a different password.
-	case "$PASS" in *\"*|*\\*) die "the password cannot contain a double quote or a backslash (sstpc limitation)" ;; esac
-	# sstpc's buffer for `password "…"` is 255 bytes and it writes past it
+	# Match Keid's password policy, including when restoring saved settings.
+	case "$LOGIN$PASS" in *[[:cntrl:]]*) die "Login and password cannot contain control characters." ;; esac
+	case "$PASS" in *\"*|*\\*) die "the password cannot contain a double quote or a backslash" ;; esac
 	[ "$(printf '%s' "$PASS" | wc -c | tr -d ' ')" -le 128 ] || die "the password is too long (at most 128 bytes)"
 	case "$VERIFY" in 0|1) ;; *) die "bad VERIFY_CERT" ;; esac
 	case "$BLOCK6" in 0|1) ;; *) die "bad BLOCK_IPV6" ;; esac

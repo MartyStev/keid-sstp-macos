@@ -53,6 +53,7 @@
 "Enter the password." = "Укажите пароль.";
 "The password cannot contain a double quote (\") or a backslash (\\)." = "Пароль не может содержать двойную кавычку (\") или обратную косую черту (\\).";
 "Fields cannot contain line breaks." = "Поля не могут содержать переносы строк.";
+"Login and password cannot contain control characters." = "Логин и пароль не могут содержать управляющие символы.";
 
 /* Errors */
 "Cancelled." = "Отменено.";
@@ -91,6 +92,7 @@
 "sstpc is missing — reinstall the helper from Settings" = "sstpc не найден — переустановите помощник в настройках";
 "sudoers rule failed validation" = "Правило sudoers не прошло проверку";
 "the password cannot contain a double quote or a backslash (sstpc limitation)" = "Пароль не может содержать двойную кавычку или обратную косую черту (ограничение sstpc)";
+"the password cannot contain a double quote or a backslash" = "Пароль не может содержать двойную кавычку или обратную косую черту";
 "Reconnecting. Internet traffic is blocked until the tunnel is back." = "Переподключение. Интернет-трафик заблокирован, пока туннель не восстановится.";
 "Wait until the current operation finishes." = "Дождитесь окончания текущей операции.";
 "server address must start with a letter or a digit" = "Адрес сервера должен начинаться с буквы или цифры";
